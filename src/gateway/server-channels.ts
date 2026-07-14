@@ -226,7 +226,7 @@ type ChannelManagerOptions = {
   getNativeApprovalRuntime?: () => GatewayNativeApprovalRuntime | undefined;
 };
 
-export type StopChannelOptions = {
+type StopChannelOptions = {
   manual?: boolean;
 };
 
