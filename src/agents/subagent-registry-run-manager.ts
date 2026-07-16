@@ -594,6 +594,8 @@ export function createSubagentRunManager(params: {
     preserveFrozenResultFallback?: boolean;
     transcriptTarget?: AgentRunSessionTarget;
     task?: string;
+    pendingRequesterConsumedDescendantRunIds?: string[];
+    pendingRequesterConsumedRunStartedAt?: number;
   }) => {
     const previousRunId = replaceParams.previousRunId.trim();
     const nextRunId = replaceParams.nextRunId.trim();
@@ -692,6 +694,25 @@ export function createSubagentRunManager(params: {
       runTimeoutSeconds,
     });
     clearDeliveryState(next);
+    const pendingRequesterConsumedDescendantRunIds = Array.from(
+      new Set(
+        (replaceParams.pendingRequesterConsumedDescendantRunIds ?? [])
+          .map((runId) => runId.trim())
+          .filter(Boolean),
+      ),
+    );
+    if (pendingRequesterConsumedDescendantRunIds.length > 0) {
+      next.delivery = {
+        ...(next.delivery ?? { status: "pending" }),
+        pendingRequesterConsumedDescendantRunIds,
+        ...(typeof replaceParams.pendingRequesterConsumedRunStartedAt === "number"
+          ? {
+              pendingRequesterConsumedRunStartedAt:
+                replaceParams.pendingRequesterConsumedRunStartedAt,
+            }
+          : {}),
+      };
+    }
 
     if (previousRunId !== nextRunId) {
       params.runs.delete(previousRunId);
