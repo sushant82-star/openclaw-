@@ -5,6 +5,7 @@ import { resolveInstalledPluginIndexPolicyHash } from "./installed-plugin-index-
 import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.js";
 import { clearLoadPluginMetadataSnapshotMemo } from "./plugin-metadata-snapshot.js";
 import type { PluginRegistrySnapshot } from "./plugin-registry.js";
+import { resolveMemoryRoleSlot } from "./slot-resolution.js";
 
 const listPotentialConfiguredChannelIds = vi.hoisted(() => vi.fn());
 const listExplicitlyDisabledChannelIdsForConfig = vi.hoisted(() => vi.fn());
@@ -543,6 +544,138 @@ describe("loadPluginLookUpTable", () => {
     expect(table.metrics.manifestPluginCount).toBe(2);
     expect(table.byPluginId.has("telegram")).toBe(false);
     expect(table.startup.pluginIds).toEqual(["openai"]);
+  });
+
+  it("does not add legacy-only memory slot plugins to gateway startup planning", async () => {
+    const plugins = [
+      createManifestRecord({
+        id: "memory-core",
+        origin: "bundled",
+        enabledByDefault: true,
+      }),
+      createManifestRecord({
+        id: "legacy-memory",
+        origin: "workspace",
+      }),
+    ];
+    const config = {
+      plugins: {
+        allow: ["memory-core"],
+        slots: { memory: "legacy-memory" },
+      },
+    } as OpenClawConfig;
+    const index = createIndex(plugins, {
+      policyHash: resolveInstalledPluginIndexPolicyHash(config),
+    });
+    index.plugins = index.plugins.map((plugin) => ({
+      ...plugin,
+      startup: { ...plugin.startup, memory: true },
+    }));
+    loadPluginManifestRegistryForInstalledIndex.mockImplementation(
+      (params: { pluginIds?: readonly string[] }) => ({
+        plugins: params.pluginIds
+          ? plugins.filter((plugin) => params.pluginIds?.includes(plugin.id))
+          : plugins,
+        diagnostics: [],
+      }),
+    );
+    const { loadPluginLookUpTable } = await import("./plugin-lookup-table.js");
+
+    const table = loadPluginLookUpTable({
+      config,
+      env: {},
+      index,
+    });
+
+    expect(resolveMemoryRoleSlot({ cfg: config, role: "recall" })).toBe("memory-core");
+    expect(loadPluginManifestRegistryForInstalledIndex.mock.calls[0]?.[0]).toMatchObject({
+      pluginIds: ["memory-core"],
+    });
+    expect(table.pluginIds).toEqual(["memory-core"]);
+    expect(table.startup.pluginIds).toEqual(["memory-core"]);
+  });
+
+  it("loads canonical memory role slots but not conflicting legacy memory selectors", async () => {
+    const plugins = [
+      createManifestRecord({
+        id: "memory-core",
+        origin: "bundled",
+        enabledByDefault: true,
+      }),
+      createManifestRecord({
+        id: "canonical-recall",
+        origin: "workspace",
+      }),
+      createManifestRecord({
+        id: "agent-dreamer",
+        origin: "workspace",
+      }),
+      createManifestRecord({
+        id: "legacy-memory",
+        origin: "workspace",
+      }),
+      createManifestRecord({
+        id: "agent-legacy-memory",
+        origin: "workspace",
+      }),
+    ];
+    const config = {
+      plugins: {
+        allow: ["canonical-recall", "agent-dreamer", "memory-core"],
+        slots: {
+          memory: "legacy-memory",
+          "memory.recall": "canonical-recall",
+        },
+      },
+      agents: {
+        list: [
+          {
+            id: "research",
+            plugins: {
+              slots: {
+                memory: "agent-legacy-memory",
+                "memory.dreaming": "agent-dreamer",
+              },
+            },
+          },
+        ],
+      },
+    } as OpenClawConfig;
+    const index = createIndex(plugins, {
+      policyHash: resolveInstalledPluginIndexPolicyHash(config),
+    });
+    index.plugins = index.plugins.map((plugin) => ({
+      ...plugin,
+      startup: { ...plugin.startup, memory: true },
+    }));
+    loadPluginManifestRegistryForInstalledIndex.mockImplementation(
+      (params: { pluginIds?: readonly string[] }) => ({
+        plugins: params.pluginIds
+          ? plugins.filter((plugin) => params.pluginIds?.includes(plugin.id))
+          : plugins,
+        diagnostics: [],
+      }),
+    );
+    const { loadPluginLookUpTable } = await import("./plugin-lookup-table.js");
+
+    const table = loadPluginLookUpTable({
+      config,
+      env: {},
+      index,
+    });
+
+    expect(resolveMemoryRoleSlot({ cfg: config, role: "recall" })).toBe("canonical-recall");
+    expect(resolveMemoryRoleSlot({ cfg: config, role: "recall", agentId: "research" })).toBe(
+      "canonical-recall",
+    );
+    expect(resolveMemoryRoleSlot({ cfg: config, role: "dreaming", agentId: "research" })).toBe(
+      "agent-dreamer",
+    );
+    expect(loadPluginManifestRegistryForInstalledIndex.mock.calls[0]?.[0]).toMatchObject({
+      pluginIds: ["agent-dreamer", "canonical-recall", "memory-core"],
+    });
+    expect(table.pluginIds).toEqual(["agent-dreamer", "canonical-recall", "memory-core"]);
+    expect(table.startup.pluginIds).toEqual(["canonical-recall", "agent-dreamer"]);
   });
 
   it("rebuilds a non-empty scoped provided snapshot for an empty startup scope", async () => {
