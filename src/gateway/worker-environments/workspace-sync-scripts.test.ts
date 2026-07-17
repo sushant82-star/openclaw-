@@ -24,31 +24,43 @@ async function fixture() {
   let workspace = path.join(root, "workspace");
   const bin = path.join(root, "bin");
   const extraProcessPath = path.join(root, "extra-process.txt");
+  const stalledProcessProbePath = path.join(root, "stall-process-probe");
+  const stalledProcessProbePidPath = path.join(root, "stall-process-probe.pid");
   await fs.mkdir(home);
   await fs.mkdir(workspace);
   workspace = await fs.realpath(workspace);
   await fs.mkdir(bin);
   await fs.writeFile(
     path.join(bin, "ps"),
-    '#!/bin/sh\ncase "$*" in\n  *"stat=,lstart= -p"*) printf "T Tue Jul 15 08:00:00 2026\\n" ;;\n  *"lstart= -p"*) printf "Tue Jul 15 08:00:00 2026\\n" ;;\n  *) printf "%s %s %s S Tue Jul 15 08:00:00 2026\\n" "$$" "$PPID" "$(id -u)"; if [ -f "$OPENCLAW_TEST_PS_EXTRA" ]; then cat "$OPENCLAW_TEST_PS_EXTRA"; fi ;;\nesac\n',
+    '#!/bin/sh\nif [ -f "$OPENCLAW_TEST_PS_STALL" ]; then rm -f "$OPENCLAW_TEST_PS_STALL"; printf "%s\\n" "$$" > "$OPENCLAW_TEST_PS_STALL_PID"; trap "" TERM; exec sleep 30; fi\ncase "$*" in\n  *"stat=,lstart= -p"*) printf "T Tue Jul 15 08:00:00 2026\\n" ;;\n  *"lstart= -p"*) printf "Tue Jul 15 08:00:00 2026\\n" ;;\n  *) printf "%s %s %s S Tue Jul 15 08:00:00 2026\\n" "$$" "$PPID" "$(id -u)"; if [ -f "$OPENCLAW_TEST_PS_EXTRA" ]; then cat "$OPENCLAW_TEST_PS_EXTRA"; fi ;;\nesac\n',
   );
   await fs.chmod(path.join(bin, "ps"), 0o755);
   return {
     home,
     workspace,
     extraProcessPath,
+    stalledProcessProbePath,
+    stalledProcessProbePidPath,
     env: {
       ...process.env,
       HOME: home,
       OPENCLAW_TEST_PS_EXTRA: extraProcessPath,
+      OPENCLAW_TEST_PS_STALL: stalledProcessProbePath,
+      OPENCLAW_TEST_PS_STALL_PID: stalledProcessProbePidPath,
       PATH: `${bin}:${process.env.PATH ?? ""}`,
     },
   };
 }
 
-async function quiesce(input: Awaited<ReturnType<typeof fixture>>) {
+async function quiesce(input: Awaited<ReturnType<typeof fixture>>, watchdogTimeoutMs = 10_000) {
   const result = await runCommandWithTimeout(
-    [process.execPath, "-e", REMOTE_WORKSPACE_QUIESCE_JS, input.workspace, "10000"],
+    [
+      process.execPath,
+      "-e",
+      REMOTE_WORKSPACE_QUIESCE_JS,
+      input.workspace,
+      String(watchdogTimeoutMs),
+    ],
     { timeoutMs: 10_000, baseEnv: input.env },
   );
   expect(result.code).toBe(0);
@@ -60,6 +72,18 @@ async function quiesce(input: Awaited<ReturnType<typeof fixture>>) {
 function leasePath(home: string, workspace: string, nonce: string) {
   const key = createHash("sha256").update(workspace).digest("hex");
   return path.join(home, ".openclaw-worker", "quiescence", `${key}.${nonce}.json`);
+}
+
+async function expectProcessStopped(pid: number) {
+  await vi.waitFor(
+    async () => {
+      const result = await runCommandWithTimeout(["ps", "-o", "stat=", "-p", String(pid)], {
+        timeoutMs: 2_000,
+      });
+      expect(result.code === 1 || result.stdout.trim().startsWith("Z")).toBe(true);
+    },
+    { interval: 50, timeout: 5_000 },
+  );
 }
 
 async function resume(input: Awaited<ReturnType<typeof fixture>>, nonce: string) {
@@ -92,9 +116,7 @@ describe("remote workspace quiescence scripts", () => {
     await resume(input, nonce);
 
     await expect(fs.access(leasePath(input.home, input.workspace, nonce))).rejects.toThrow();
-    await vi.waitFor(() => {
-      expect(() => process.kill(lease.watchdog.pid, 0)).toThrow();
-    });
+    await expectProcessStopped(lease.watchdog.pid);
   });
 
   it("recovers a prior nonce without letting its watchdog own the next lease", async () => {
@@ -111,9 +133,7 @@ describe("remote workspace quiescence scripts", () => {
     await expect(
       fs.access(leasePath(input.home, input.workspace, secondNonce)),
     ).resolves.toBeUndefined();
-    await vi.waitFor(() => {
-      expect(() => process.kill(firstLease.watchdog.pid, 0)).toThrow();
-    });
+    await expectProcessStopped(firstLease.watchdog.pid);
     await resume(input, secondNonce);
   });
 
@@ -182,6 +202,53 @@ describe("remote workspace quiescence scripts", () => {
     );
     expect(result.code).not.toBe(0);
   });
+
+  it("retries a signal-resistant stalled watchdog process probe before releasing the lease", async () => {
+    const input = await fixture();
+    const nonce = await quiesce(input, 1_000);
+    const leaseFile = leasePath(input.home, input.workspace, nonce);
+    const lease = JSON.parse(await fs.readFile(leaseFile, "utf8")) as {
+      expiresAtMs: number;
+      nonce: string;
+      processes: Array<{ pid: number; start: string }>;
+      watchdog: { pid: number; start: string };
+    };
+    await fs.writeFile(
+      leaseFile,
+      JSON.stringify({
+        ...lease,
+        expiresAtMs: Date.now() + 1_000,
+        processes: [{ pid: process.pid, start: "Tue Jul 15 08:00:00 2026" }],
+      }),
+    );
+    await fs.writeFile(input.stalledProcessProbePath, "stall\n");
+
+    let stalledPid = 0;
+    try {
+      await vi.waitFor(
+        async () => {
+          stalledPid = Number((await fs.readFile(input.stalledProcessProbePidPath, "utf8")).trim());
+          expect(stalledPid).toBeGreaterThan(0);
+        },
+        { interval: 50, timeout: 2_500 },
+      );
+      await vi.waitFor(
+        async () => {
+          await expect(fs.access(leaseFile)).rejects.toThrow();
+        },
+        { interval: 50, timeout: 4_000 },
+      );
+    } finally {
+      try {
+        process.kill(lease.watchdog.pid, "SIGKILL");
+      } catch {}
+      if (stalledPid > 0) {
+        try {
+          process.kill(stalledPid, "SIGKILL");
+        } catch {}
+      }
+    }
+  }, 6_000);
 });
 
 describe("remote workspace manifest script", () => {
