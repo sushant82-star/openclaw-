@@ -1,6 +1,7 @@
 /**
  * Predicates and readers for Codex app-server notification envelopes.
  */
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   isJsonObject,
   type CodexServerNotification,
@@ -11,10 +12,6 @@ import {
 
 const CODEX_TURN_ABORT_MARKER_START = "<turn_aborted>";
 const CODEX_TURN_ABORT_MARKER_END = "</turn_aborted>";
-const CODEX_INTERRUPTED_USER_GUIDANCE =
-  "The user interrupted the previous turn on purpose. Any running unified exec processes may still be running in the background. If any tools/commands were aborted, they may have partially executed.";
-const CODEX_INTERRUPTED_DEVELOPER_GUIDANCE =
-  "The previous turn was interrupted on purpose. Any running unified exec processes may still be running in the background. If any tools/commands were aborted, they may have partially executed.";
 
 /** Builds compact activity metadata for watchdog and diagnostic updates. */
 export function describeNotificationActivity(
@@ -290,9 +287,7 @@ export function isRawAssistantProgressNotification(notification: CodexServerNoti
 }
 
 /** Returns true for raw assistant completion outside commentary phase. */
-export function isRawAssistantCompletionNotification(
-  notification: CodexServerNotification,
-): boolean {
+function isRawAssistantCompletionNotification(notification: CodexServerNotification): boolean {
   if (!isRawAssistantProgressNotification(notification) || !isJsonObject(notification.params)) {
     return false;
   }
@@ -317,7 +312,7 @@ function readRawAssistantTextPreview(item: JsonObject): string | undefined {
   if (!text) {
     return undefined;
   }
-  return text.length > 240 ? `${text.slice(0, 237)}...` : text;
+  return text.length > 240 ? `${truncateUtf16Safe(text, 237)}...` : text;
 }
 
 /** Returns true for app-server error notifications that will retry. */
@@ -336,14 +331,21 @@ export function isTerminalTurnStatus(status: string | undefined): boolean {
  */
 export function isCodexTurnAbortMarkerNotification(
   notification: CodexServerNotification,
-  options: { currentPromptText?: string; currentPromptTexts?: readonly string[] } = {},
+  options: {
+    currentPromptText?: string;
+    currentPromptTexts?: readonly string[];
+  } = {},
 ): boolean {
   if (notification.method !== "rawResponseItem/completed" || !isJsonObject(notification.params)) {
     return false;
   }
   const item = notification.params.item;
   const role = isJsonObject(item) ? readString(item, "role") : undefined;
-  if (!isJsonObject(item) || (role !== "user" && role !== "developer")) {
+  if (
+    !isJsonObject(item) ||
+    readString(item, "type") !== "message" ||
+    (role !== "user" && role !== "developer")
+  ) {
     return false;
   }
   const text = extractRawResponseItemText(item).trim();
@@ -353,11 +355,7 @@ export function isCodexTurnAbortMarkerNotification(
   if (role === "user" && currentPromptTexts.includes(text)) {
     return false;
   }
-  const markerBody = readCodexTurnAbortMarkerBody(text);
-  return (
-    markerBody === CODEX_INTERRUPTED_USER_GUIDANCE ||
-    markerBody === CODEX_INTERRUPTED_DEVELOPER_GUIDANCE
-  );
+  return readCodexTurnAbortMarkerBody(text) !== undefined;
 }
 
 function readCodexTurnAbortMarkerBody(text: string): string | undefined {

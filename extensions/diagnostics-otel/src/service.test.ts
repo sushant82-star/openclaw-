@@ -2175,11 +2175,13 @@ describe("diagnostics-otel service", () => {
 
   test("bounds plugin-emitted log attributes and omits source paths", async () => {
     const service = createDiagnosticsOtelService();
-    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, { logs: true });
+    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, { logs: true, captureContent: true });
     await service.start(ctx);
 
+    const boundaryMessage = `${"x".repeat(4095)}🚀tail`;
+    const boundaryAttribute = `${"y".repeat(4095)}🚀tail`;
     const attributes = Object.create(null) as Record<string, string>;
-    attributes.good = "y".repeat(6000);
+    attributes.good = boundaryAttribute;
     attributes["bad key"] = "drop-me";
     attributes[PROTO_KEY] = "pollute";
     attributes["constructor"] = "pollute";
@@ -2189,7 +2191,7 @@ describe("diagnostics-otel service", () => {
     emitDiagnosticEvent({
       type: "log.record",
       level: "INFO",
-      message: "x".repeat(6000),
+      message: boundaryMessage,
       attributes,
       code: {
         filepath: "/Users/alice/openclaw/src/private.ts",
@@ -2204,11 +2206,10 @@ describe("diagnostics-otel service", () => {
       attributes: Record<string, unknown>;
       body: string;
     };
-    expect(emitCall.body.length).toBeLessThanOrEqual(4200);
-    expect(String(emitCall.attributes["openclaw.good"])).toMatch(/^y+/);
+    expect(emitCall.body).toBe(`${"x".repeat(4095)}...(truncated)`);
+    expect(emitCall.attributes["openclaw.good"]).toBe(`${"y".repeat(4095)}...(truncated)`);
     expect(emitCall.attributes["code.lineno"]).toBe(42);
     expect(emitCall.attributes["code.function"]).toBe("handler");
-    expect(String(emitCall.attributes["openclaw.good"]).length).toBeLessThanOrEqual(4200);
     expect(Object.hasOwn(emitCall.attributes, `openclaw.${PROTO_KEY}`)).toBe(false);
     expect(Object.hasOwn(emitCall.attributes, "openclaw.constructor")).toBe(false);
     expect(Object.hasOwn(emitCall.attributes, "openclaw.prototype")).toBe(false);
@@ -2342,6 +2343,38 @@ describe("diagnostics-otel service", () => {
     });
     expect(JSON.stringify(genAiTokenUsage?.record.mock.calls)).not.toContain("session-key");
     await service.stop?.(ctx);
+  });
+
+  test("advertises explicit duration buckets on the openclaw run/harness/context histograms", async () => {
+    const service = createDiagnosticsOtelService();
+    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, { metrics: true });
+    const priorSdkBoundaries = [
+      0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000,
+    ];
+    try {
+      await service.start(ctx);
+
+      const runDurationOptions = histogramCreateOptions("openclaw.run.duration_ms");
+      expect(runDurationOptions?.unit).toBe("ms");
+      const runBoundaries = runDurationOptions?.advice?.explicitBucketBoundaries;
+      expect(runBoundaries).toEqual(expect.arrayContaining(priorSdkBoundaries));
+      for (const boundary of [60000, 3_600_000]) {
+        expect(runBoundaries).toContain(boundary);
+      }
+
+      const harnessDurationOptions = histogramCreateOptions("openclaw.harness.duration_ms");
+      const harnessBoundaries = harnessDurationOptions?.advice?.explicitBucketBoundaries;
+      expect(harnessBoundaries).toEqual(runBoundaries);
+
+      const contextOptions = histogramCreateOptions("openclaw.context.tokens");
+      const contextBoundaries = contextOptions?.advice?.explicitBucketBoundaries;
+      expect(contextBoundaries).toEqual(expect.arrayContaining(priorSdkBoundaries));
+      for (const boundary of [128000, 1_000_000]) {
+        expect(contextBoundaries).toContain(boundary);
+      }
+    } finally {
+      await service.stop?.(ctx);
+    }
   });
 
   test("bounds agent identifiers on model usage metric attributes", async () => {
@@ -2515,9 +2548,9 @@ describe("diagnostics-otel service", () => {
     await service.stop?.(ctx);
   });
 
-  test("exports GenAI client operation duration histogram without diagnostic identifiers", async () => {
+  test("separates request and turn GenAI client duration by operation", async () => {
     const service = createDiagnosticsOtelService();
-    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, { metrics: true });
+    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, { traces: true, metrics: true });
     await service.start(ctx);
 
     emitDiagnosticEvent({
@@ -2528,6 +2561,7 @@ describe("diagnostics-otel service", () => {
       provider: "anthropic",
       model: "anthropic/claude-sonnet-4.6",
       api: "openai-completions",
+      observationUnit: "request",
       durationMs: 250,
     });
     emitDiagnosticEvent({
@@ -2541,6 +2575,29 @@ describe("diagnostics-otel service", () => {
       durationMs: 1250,
       errorCategory: "TimeoutError",
     });
+    emitDiagnosticEvent({
+      type: "model.call.completed",
+      runId: "run-1",
+      callId: "call-3",
+      provider: "anthropic",
+      model: "claude-opus-4-7",
+      api: "claude-code",
+      transport: "stdio-live",
+      observationUnit: "turn",
+      durationMs: 2500,
+    });
+    emitDiagnosticEvent({
+      type: "model.call.error",
+      runId: "run-1",
+      callId: "call-4",
+      provider: "openai",
+      model: "gpt-5.4",
+      api: "openai-responses",
+      transport: "stdio",
+      observationUnit: "turn",
+      durationMs: 3000,
+      errorCategory: "TurnError",
+    });
     await flushDiagnosticEvents();
 
     const operationDurationOptions = histogramCreateOptions("gen_ai.client.operation.duration");
@@ -2552,7 +2609,7 @@ describe("diagnostics-otel service", () => {
     const genAiOperationDuration = telemetryState.histograms.get(
       "gen_ai.client.operation.duration",
     );
-    expect(genAiOperationDuration?.record).toHaveBeenCalledTimes(2);
+    expect(genAiOperationDuration?.record).toHaveBeenCalledTimes(4);
     expect(genAiOperationDuration?.record).toHaveBeenCalledWith(0.25, {
       "gen_ai.operation.name": "text_completion",
       "gen_ai.provider.name": "anthropic",
@@ -2564,6 +2621,49 @@ describe("diagnostics-otel service", () => {
       "gen_ai.request.model": "gemini-2.5-flash",
       "error.type": "TimeoutError",
     });
+    expect(genAiOperationDuration?.record).toHaveBeenCalledWith(2.5, {
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.provider.name": "anthropic",
+      "gen_ai.request.model": "claude-opus-4-7",
+    });
+    expect(genAiOperationDuration?.record).toHaveBeenCalledWith(3, {
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.provider.name": "openai",
+      "gen_ai.request.model": "gpt-5.4",
+      "error.type": "TurnError",
+    });
+    const openClawModelCallDuration = telemetryState.histograms.get(
+      "openclaw.model_call.duration_ms",
+    );
+    expect(openClawModelCallDuration?.record).toHaveBeenCalledTimes(4);
+    expect(
+      openClawModelCallDuration?.record.mock.calls.map(
+        (call) => call[1]?.["openclaw.model_call.observation_unit"],
+      ),
+    ).toEqual(["request", "request", "turn", "turn"]);
+    const spanObservationUnits = telemetryState.tracer.startSpan.mock.calls
+      .filter((call) => call[0] === "openclaw.model.call")
+      .map(
+        (call) =>
+          (call[1] as { attributes?: Record<string, unknown> }).attributes?.[
+            "openclaw.model_call.observation_unit"
+          ],
+      );
+    expect(spanObservationUnits).toEqual(["request", "request", "turn", "turn"]);
+    const spanOperations = telemetryState.tracer.startSpan.mock.calls
+      .filter((call) => call[0] === "openclaw.model.call")
+      .map(
+        (call) =>
+          (call[1] as { attributes?: Record<string, unknown> }).attributes?.[
+            "gen_ai.operation.name"
+          ],
+      );
+    expect(spanOperations).toEqual([
+      "text_completion",
+      "generate_content",
+      "invoke_agent",
+      "invoke_agent",
+    ]);
     expect(JSON.stringify(genAiOperationDuration?.record.mock.calls)).not.toContain("session-key");
     expect(JSON.stringify(genAiOperationDuration?.record.mock.calls)).not.toContain("run-1");
     await service.stop?.(ctx);
@@ -2992,7 +3092,7 @@ describe("diagnostics-otel service", () => {
     await service.stop?.(ctx);
   });
 
-  test("uses latest GenAI inference span shape only when semconv opt-in is set", async () => {
+  test("uses latest GenAI request and agent span shapes only when semconv opt-in is set", async () => {
     process.env.OTEL_SEMCONV_STABILITY_OPT_IN = "http,gen_ai_latest_experimental";
 
     const service = createDiagnosticsOtelService();
@@ -3007,6 +3107,17 @@ describe("diagnostics-otel service", () => {
       model: "gpt-5.4",
       api: "openai-completions",
       durationMs: 80,
+    });
+    emitDiagnosticEvent({
+      type: "model.call.completed",
+      runId: "run-1",
+      callId: "call-2",
+      provider: "anthropic",
+      model: "claude-opus-4-7",
+      api: "claude-code",
+      transport: "stdio-live",
+      observationUnit: "turn",
+      durationMs: 90,
     });
     emitDiagnosticEvent({
       type: "model.usage",
@@ -3025,6 +3136,13 @@ describe("diagnostics-otel service", () => {
     expect(Object.hasOwn(modelCallOptions?.attributes ?? {}, "gen_ai.system")).toBe(false);
     expect(modelCallOptions?.startTime).toBeTypeOf("number");
     expect(modelCallOptions?.kind).toBe(2);
+    const agentTurnOptions = startedSpanOptions("invoke_agent");
+    expect(agentTurnOptions?.attributes?.["gen_ai.provider.name"]).toBe("anthropic");
+    expect(agentTurnOptions?.attributes?.["gen_ai.request.model"]).toBe("claude-opus-4-7");
+    expect(agentTurnOptions?.attributes?.["gen_ai.operation.name"]).toBe("invoke_agent");
+    expect(agentTurnOptions?.attributes?.["openclaw.model_call.observation_unit"]).toBe("turn");
+    expect(agentTurnOptions?.startTime).toBeTypeOf("number");
+    expect(agentTurnOptions?.kind).toBe(2);
     const modelUsageOptions = startedSpanOptions("openclaw.model.usage");
     expect(modelUsageOptions?.attributes?.["gen_ai.provider.name"]).toBe("openai");
     expect(modelUsageOptions?.attributes?.["gen_ai.request.model"]).toBe("gpt-5.4");
@@ -5047,6 +5165,76 @@ describe("diagnostics-otel service", () => {
     await service.stop?.(ctx);
   });
 
+  test("exports Claude CLI turn content through the existing Phoenix GenAI keys", async () => {
+    const service = createDiagnosticsOtelService();
+    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, {
+      traces: true,
+      captureContent: {
+        enabled: true,
+        inputMessages: true,
+        outputMessages: true,
+        systemPrompt: true,
+        toolDefinitions: true,
+      },
+    });
+    await service.start(ctx);
+
+    emitTrustedModelCallCompletedWithContent(
+      {
+        runId: "run-claude-cli",
+        callId: "call-claude-cli",
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        api: "claude-code",
+        transport: "stdio-live",
+        durationMs: 80,
+      },
+      {
+        inputMessages: [{ role: "user", content: [{ type: "text", text: "trace this" }] }],
+        outputMessages: [
+          {
+            role: "assistant",
+            content: [
+              { type: "text", text: "trace complete" },
+              { type: "thinking", thinking: "checked the span" },
+              { type: "tool_call", id: "tool-1", name: "Read" },
+            ],
+            stopReason: "end_turn",
+          },
+        ],
+        systemPrompt: "OpenClaw appended instructions",
+      },
+    );
+    await flushDiagnosticEvents();
+
+    const modelCall = telemetryState.tracer.startSpan.mock.calls.find(
+      (call) => call[0] === "openclaw.model.call",
+    );
+    const attrs = (modelCall?.[1] as { attributes?: Record<string, unknown> } | undefined)
+      ?.attributes;
+    expect(attrs?.["openclaw.api"]).toBe("claude-code");
+    expect(attrs?.["openclaw.transport"]).toBe("stdio-live");
+    expect(JSON.parse(stringAttribute(attrs, "gen_ai.input.messages"))).toEqual([
+      { role: "user", parts: [{ type: "text", content: "trace this" }] },
+    ]);
+    expect(JSON.parse(stringAttribute(attrs, "gen_ai.output.messages"))).toEqual([
+      {
+        role: "assistant",
+        parts: [
+          { type: "text", content: "trace complete" },
+          { type: "reasoning", content: "checked the span" },
+          { type: "tool_call", id: "tool-1", name: "Read" },
+        ],
+        finish_reason: "end_turn",
+      },
+    ]);
+    expect(JSON.parse(stringAttribute(attrs, "gen_ai.system_instructions"))).toEqual([
+      { type: "text", content: "OpenClaw appended instructions" },
+    ]);
+    expect(Object.hasOwn(attrs ?? {}, "gen_ai.tool.definitions")).toBe(false);
+    await service.stop?.(ctx);
+  });
+
   test("emits semconv response text for tool response parts", async () => {
     const service = createDiagnosticsOtelService();
     const ctx = createOtelContext(OTEL_TEST_ENDPOINT, {
@@ -5288,6 +5476,9 @@ describe("diagnostics-otel service", () => {
     });
     await service.start(ctx);
 
+    // The 8,192-character candidate budget leaves an 8,178-character text prefix;
+    // place a surrogate pair across that boundary so serialized JSON must stay valid.
+    const surrogateBoundaryPrefix = "x".repeat(8177);
     emitTrustedModelCallCompletedWithContent(
       {
         runId: "run-1",
@@ -5300,7 +5491,9 @@ describe("diagnostics-otel service", () => {
         inputMessages: [
           {
             role: "user",
-            content: `single-message-${"x".repeat(MAX_TEST_OTEL_CONTENT_ATTRIBUTE_CHARS)}`,
+            content: `${surrogateBoundaryPrefix}🚀${"y".repeat(
+              MAX_TEST_OTEL_CONTENT_ATTRIBUTE_CHARS,
+            )}`,
           },
         ],
         toolDefinitions: [
@@ -5331,13 +5524,14 @@ describe("diagnostics-otel service", () => {
     const toolDefinitions = stringAttribute(attrs, "gen_ai.tool.definitions");
     expect(genAiInput.length).toBeLessThanOrEqual(MAX_TEST_OTEL_CONTENT_ATTRIBUTE_CHARS);
     expect(toolDefinitions.length).toBeLessThanOrEqual(MAX_TEST_OTEL_CONTENT_ATTRIBUTE_CHARS);
+    expect(genAiInput).not.toContain("\\ud83d");
     expect(JSON.parse(genAiInput)).toEqual([
       {
         role: "user",
         parts: [
           {
             type: "text",
-            content: expect.stringContaining("single-message-"),
+            content: `${surrogateBoundaryPrefix}...(truncated)`,
           },
         ],
       },
@@ -5455,3 +5649,4 @@ describe("diagnostics-otel service", () => {
     await service.stop?.(ctx);
   });
 });
+/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

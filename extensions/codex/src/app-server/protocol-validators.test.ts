@@ -38,7 +38,7 @@ function makeMinimalResponse(threadOverrides: Record<string, unknown> = {}) {
 }
 
 describe("Codex thread response validators", () => {
-  // The 0.142 floor guarantees both thread ids; pre-0.131 servers without
+  // The 0.143 floor guarantees both thread ids; pre-0.131 servers without
   // sessionId must fail loudly instead of being silently normalized.
   it("rejects thread responses missing sessionId", () => {
     for (const assertResponse of [
@@ -58,10 +58,29 @@ describe("assertCodexThreadStartResponse", () => {
     const result = assertCodexThreadStartResponse(response);
     expect(result.thread.id).toBe("thread-1");
     expect(result.thread.sessionId).toBe("session-1");
+    expect(result.thread.historyMode).toBe("legacy");
   });
 
   it("throws on invalid response", () => {
     expect(() => assertCodexThreadStartResponse({})).toThrow("Invalid Codex app-server");
+  });
+});
+
+describe("assertCodexThreadResumeResponse", () => {
+  it("accepts the bounded initial turns page shipped by the managed Codex version", () => {
+    const result = assertCodexThreadResumeResponse({
+      ...makeMinimalResponse(),
+      initialTurnsPage: {
+        data: [{ id: "turn-running", items: [], status: "inProgress" }],
+        nextCursor: null,
+        backwardsCursor: "resume-anchor",
+      },
+    });
+
+    expect(result.thread.turns).toEqual([]);
+    expect(result.initialTurnsPage?.data).toEqual([
+      { id: "turn-running", items: [], status: "inProgress" },
+    ]);
   });
 });
 

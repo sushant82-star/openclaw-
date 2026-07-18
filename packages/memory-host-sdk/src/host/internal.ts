@@ -4,8 +4,9 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { minimatch } from "minimatch";
-import { CANONICAL_ROOT_MEMORY_FILENAME } from "./config-utils.js";
+import { normalizeStringEntries, uniqueStrings } from "@openclaw/normalization-core";
+import { runWithConcurrency as runWithConcurrencyImpl } from "./concurrency.js";
+import { MEMORY_HOST_ROOT_FILENAME } from "./config-utils.js";
 import { estimateStructuredEmbeddingInputBytes } from "./embedding-input-limits.js";
 import { buildTextEmbeddingInput, type EmbeddingInput } from "./embedding-inputs.js";
 import {
@@ -25,14 +26,13 @@ import {
   CHARS_PER_TOKEN_ESTIMATE,
   detectMime,
   estimateStringChars,
-  runTasksWithConcurrency,
+  truncateUtf16Safe,
 } from "./openclaw-runtime-io.js";
 import {
   resolveCanonicalRootMemoryFile,
   shouldSkipRootMemoryAuxiliaryPath,
 } from "./openclaw-runtime-memory.js";
 import { retryTransientMemoryRead } from "./read-retry.js";
-import { normalizeStringEntries, uniqueStrings } from "./string-utils.js";
 
 export { hashText } from "./hash.js";
 import { hashText } from "./hash.js";
@@ -69,10 +69,12 @@ const DISABLED_MULTIMODAL_SETTINGS: MemoryMultimodalSettings = {
   maxFileBytes: 0,
 };
 
-export function ensureDir(dir: string): string {
+function ensureMemoryHostDir(dir: string): string {
   fsSync.mkdirSync(dir, { recursive: true });
   return dir;
 }
+
+export { ensureMemoryHostDir as ensureDir };
 
 function normalizeRelPath(value: string): string {
   const trimmed = value.trim().replace(/^[./]+/, "");
@@ -101,33 +103,12 @@ export function normalizeExtraMemoryPaths(workspaceDir: string, extraPaths?: str
   return uniqueStrings(resolved);
 }
 
-function isExcludedPath(absPath: string, workspaceDir: string, excludePaths?: string[]): boolean {
-  if (!excludePaths?.length) {
-    return false;
-  }
-  const relPath = path.relative(workspaceDir, absPath).replace(/\\/g, "/");
-  for (const pattern of excludePaths) {
-    // minimatch glob match (supports **, *, etc.)
-    if (minimatch(relPath, pattern)) {
-      return true;
-    }
-    // Also treat plain directory paths as prefix matches (e.g. "memory/dreaming/light"
-    // should exclude all files underneath it, not just the directory entry itself).
-    // Only apply when the pattern contains no glob-special characters.
-    const hasGlobChars = /[*?[]/.test(pattern);
-    if (!hasGlobChars && relPath.startsWith(pattern + "/")) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function isMemoryPath(relPath: string): boolean {
   const normalized = normalizeRelPath(relPath);
   if (!normalized) {
     return false;
   }
-  if (normalized === CANONICAL_ROOT_MEMORY_FILENAME || normalized.toLowerCase() === "dreams.md") {
+  if (normalized === MEMORY_HOST_ROOT_FILENAME || normalized.toLowerCase() === "dreams.md") {
     return true;
   }
   return normalized.startsWith("memory/");
@@ -173,7 +154,6 @@ export async function listMemoryFiles(
   workspaceDir: string,
   extraPaths?: string[],
   multimodal?: MemoryMultimodalSettings,
-  excludePaths?: string[],
 ): Promise<string[]> {
   const result: string[] = [];
   const memoryDir = path.join(workspaceDir, "memory");
@@ -231,34 +211,6 @@ export async function listMemoryFiles(
       } catch {}
     }
   }
-
-  // Apply excludePaths filtering (runs after shouldSkipRootMemoryAuxiliaryPath)
-  if (excludePaths?.length && result.length > 0) {
-    const filtered: string[] = [];
-    for (const absPath of result) {
-      if (!isExcludedPath(absPath, workspaceDir, excludePaths)) {
-        filtered.push(absPath);
-      }
-    }
-    if (filtered.length <= 1) {
-      return filtered;
-    }
-    const seen = new Set<string>();
-    const deduped: string[] = [];
-    for (const entry of filtered) {
-      let key = entry;
-      try {
-        key = await fs.realpath(entry);
-      } catch {}
-      if (seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      deduped.push(entry);
-    }
-    return deduped;
-  }
-
   if (result.length <= 1) {
     return result;
   }
@@ -505,25 +457,23 @@ export function chunkMarkdown(
       // Second pass: if a segment's *weighted* size still exceeds the budget
       // (happens for CJK-heavy text where 1 char ≈ 1 token), re-split it at
       // chunking.tokens so the chunk stays within the token budget.
-      for (let start = 0; start < line.length; start += maxChars) {
-        const coarse = line.slice(start, start + maxChars);
+      for (let start = 0; start < line.length;) {
+        const coarse = truncateUtf16Safe(line.slice(start), maxChars);
         if (estimateStringChars(coarse) > maxChars) {
           const fineStep = Math.max(1, chunking.tokens);
-          for (let j = 0; j < coarse.length; ) {
+          for (let j = 0; j < coarse.length;) {
             let end = Math.min(j + fineStep, coarse.length);
-            // Avoid splitting inside a UTF-16 surrogate pair (CJK Extension B+).
-            if (end < coarse.length) {
-              const code = coarse.charCodeAt(end - 1);
-              if (code >= 0xd800 && code <= 0xdbff) {
-                end += 1; // include the low surrogate
-              }
+            const lastCodeUnit = coarse.charCodeAt(end - 1);
+            if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff && end < coarse.length) {
+              end += 1;
             }
             segments.push(coarse.slice(j, end));
-            j = end; // advance cursor to the adjusted boundary
+            j = end;
           }
         } else {
           segments.push(coarse);
         }
+        start += coarse.length;
       }
     }
     for (const segment of segments) {
@@ -591,17 +541,11 @@ export function cosineSimilarity(a: number[], b: number[]): number {
   return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
-export async function runWithConcurrency<T>(
+export function runMemoryHostTasksWithConcurrency<T>(
   tasks: Array<() => Promise<T>>,
   limit: number,
 ): Promise<T[]> {
-  const { results, firstError, hasError } = await runTasksWithConcurrency({
-    tasks,
-    limit,
-    errorMode: "stop",
-  });
-  if (hasError) {
-    throw firstError;
-  }
-  return results;
+  return runWithConcurrencyImpl(tasks, limit);
 }
+
+export { runMemoryHostTasksWithConcurrency as runWithConcurrency };
