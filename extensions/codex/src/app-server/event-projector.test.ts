@@ -1728,6 +1728,47 @@ describe("CodexAppServerEventProjector", () => {
     expect(JSON.stringify(result.messagesSnapshot)).not.toContain("tail-should-not-appear");
   });
 
+  it("keeps aggregate echo prefixes UTF-16 safe at the transcript budget", async () => {
+    const projector = await createProjector();
+    // Surrogate pair straddles TOOL_TRANSCRIPT_OUTPUT_MAX_CHARS (10_000): a raw
+    // .slice would leave a lone high surrogate in the stored echo prefix.
+    const prefix = "a".repeat(9_999);
+    const aggregatedOutput = `${prefix}😀${"a".repeat(400)}`;
+
+    await projector.handleNotification(
+      turnCompleted([
+        {
+          type: "commandExecution",
+          id: "cmd-aggregate-utf16-echo",
+          command: "printf output",
+          cwd: "/workspace",
+          processId: null,
+          source: "agent",
+          status: "completed",
+          commandActions: [],
+          aggregatedOutput,
+          exitCode: 0,
+          durationMs: 42,
+        },
+      ]),
+    );
+
+    const echoState = (
+      projector as unknown as {
+        toolProgressProjection: {
+          echoesByItem: Map<string, { rawSignatures: Array<{ length: number; prefix: string }> }>;
+        };
+      }
+    ).toolProgressProjection.echoesByItem;
+    const signatures = echoState.get("cmd-aggregate-utf16-echo")?.rawSignatures ?? [];
+    expect(signatures.length).toBeGreaterThan(0);
+    for (const signature of signatures) {
+      expect(signature.prefix).not.toMatch(/[\uD800-\uDFFF]/);
+      expect(signature.prefix.endsWith("😀")).toBe(false);
+      expect(signature.length).toBe(aggregatedOutput.length);
+    }
+  });
+
   it("keeps final answers that only start with a streamed tool-output prefix", async () => {
     const projector = await createProjector();
     const rawOutput = "s".repeat(12_345);
