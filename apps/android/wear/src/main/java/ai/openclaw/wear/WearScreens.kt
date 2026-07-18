@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -53,28 +55,37 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnDefaults
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.foundation.pager.HorizontalPager
 import androidx.wear.compose.foundation.pager.rememberPagerState
+import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.HorizontalPagerScaffold
+import androidx.wear.compose.material3.PagerScaffoldDefaults
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.TransformationSpec
+import androidx.wear.compose.material3.lazy.rememberTransformationSpec
+import androidx.wear.compose.material3.lazy.transformedHeight
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-private const val PAGE_COUNT = 5
 private const val CHAT_PAGE = 0
 private const val VOICE_PAGE = 1
 private const val AGENTS_PAGE = 2
@@ -83,6 +94,16 @@ private const val CONTROLS_PAGE = 4
 private const val VOICE_MODE_COUNT = 2
 private const val VOICE_HOME_MODE = 0
 private const val VOICE_THREAD_MODE = 1
+
+internal enum class WearAppPage(
+  val pagerIndex: Int,
+) {
+  Chat(CHAT_PAGE),
+  Voice(VOICE_PAGE),
+  Agents(AGENTS_PAGE),
+  Sessions(SESSIONS_PAGE),
+  Controls(CONTROLS_PAGE),
+}
 
 @Composable
 internal fun OpenClawWearScreens(
@@ -101,6 +122,7 @@ internal fun OpenClawWearScreens(
   themeMode: WearThemeMode,
   autoSpeak: Boolean,
   notificationsGranted: Boolean,
+  initialPage: WearAppPage = WearAppPage.Chat,
   onTalk: () -> Unit,
   onType: () -> Unit,
   onRealtimeTalk: () -> Unit,
@@ -126,11 +148,15 @@ internal fun OpenClawWearScreens(
   }
 
   val colors = OpenClawWearTheme.colors
-  val pagerState = rememberPagerState(pageCount = { PAGE_COUNT })
+  val pagerState =
+    rememberPagerState(
+      initialPage = initialPage.pagerIndex,
+      pageCount = { WearAppPage.entries.size },
+    )
   val voicePagerState = rememberPagerState(pageCount = { VOICE_MODE_COUNT })
   val pagerScope = rememberCoroutineScope()
   val realtimeActive = snapshot.realtimeTalk.active || realtimeCapturing
-  var showVoiceSwipeHint by remember { mutableStateOf(true) }
+  var showVoiceSwipeHint by remember { mutableStateOf(initialPage != WearAppPage.Voice) }
   var realtimeStartedAtMillis by remember { mutableLongStateOf(0L) }
   var realtimeElapsedSeconds by remember { mutableLongStateOf(0L) }
   LaunchedEffect(pagerState.currentPage, showVoiceSwipeHint) {
@@ -162,6 +188,7 @@ internal fun OpenClawWearScreens(
   }
   HorizontalPagerScaffold(
     pagerState = pagerState,
+    pageIndicatorAnimationSpec = PagerScaffoldDefaults.FadeOutAnimationSpec,
     modifier =
       Modifier
         .fillMaxSize()
@@ -257,18 +284,7 @@ private fun ChatPage(
   onSpeakLatest: () -> Unit,
   onStopSpeaking: () -> Unit,
 ) {
-  val colors = OpenClawWearTheme.colors
   WearPage(pageLabel = stringResource(R.string.chat)) {
-    item {
-      ConversationIdentity(snapshot = snapshot)
-    }
-    item {
-      ConversationStatus(
-        interaction = interaction,
-        speaking = speaking,
-        gatewayConnected = snapshot.gatewayState == WearGatewayState.CONNECTED,
-      )
-    }
     item {
       Row(
         modifier =
@@ -291,6 +307,13 @@ private fun ChatPage(
         )
       }
     }
+    item {
+      ConversationStatus(
+        interaction = interaction,
+        speaking = speaking,
+        gatewayConnected = snapshot.gatewayState == WearGatewayState.CONNECTED,
+      )
+    }
     if (canAbort) {
       item {
         SecondaryButton(
@@ -299,6 +322,9 @@ private fun ChatPage(
           onClick = onAbort,
         )
       }
+    }
+    item {
+      ConversationIdentity(snapshot = snapshot)
     }
     if (snapshot.messages.isEmpty() && snapshot.streamingAssistantText.isNullOrBlank()) {
       item {
@@ -405,7 +431,7 @@ private fun VoicePage(
       modifier =
         Modifier
           .fillMaxSize()
-          .padding(top = 28.dp, bottom = 28.dp)
+          .padding(top = 24.dp, bottom = 24.dp)
           .graphicsLayer {
             translationX = if (showSwipeHint) swipeHintOffset else 0f
           },
@@ -443,7 +469,7 @@ private fun VoicePage(
       Text(
         text = stringResource(R.string.swipe_between_voice_modes),
         color = colors.textMuted,
-        fontSize = 9.sp,
+        fontSize = 10.sp,
         fontWeight = FontWeight.SemiBold,
         textAlign = TextAlign.Center,
         modifier =
@@ -543,12 +569,37 @@ private fun VoiceHomeMode(
       state == RealtimeVoiceButtonState.ERROR -> colors.danger
       else -> colors.voiceAccent
     }
-  Box(
+  val liveVoiceDescription = stringResource(R.string.live_voice)
+  val liveClickLabel =
+    when {
+      ttsOnly -> stringResource(R.string.stop_speaking)
+      realtimeActive -> stringResource(R.string.stop_live_voice)
+      else -> stringResource(R.string.start_live_voice)
+    }
+  val dictateLabel = stringResource(R.string.dictate)
+  val fontScale = LocalDensity.current.fontScale
+  val voiceHorizontalPadding = if (fontScale > 1.1f) 4.dp else 6.dp
+  BoxWithConstraints(
     modifier =
       Modifier
         .fillMaxSize()
-        .padding(horizontal = 14.dp),
+        .padding(horizontal = voiceHorizontalPadding),
   ) {
+    val compactLayout = maxWidth <= 184.dp
+    val compactLargeText = compactLayout && fontScale > 1.1f
+    val voiceOrbSize =
+      when {
+        compactLargeText -> 68.dp
+        compactLayout -> 80.dp
+        else -> 92.dp
+      }
+    val voiceContentHeight =
+      when {
+        compactLargeText -> 132.dp
+        compactLayout -> 144.dp
+        else -> 156.dp
+      }
+    val voiceControlOffset = 16.dp
     Row(
       modifier =
         Modifier
@@ -562,42 +613,51 @@ private fun VoiceHomeMode(
         detail = stringResource(R.string.dictate),
         accent = colors.voiceAccent,
         onClick = if (dictateEnabled) startDictate else null,
+        onClickLabel = dictateLabel,
         modifier =
           Modifier
+            .offset(y = voiceControlOffset)
             .weight(1f),
       )
       Box(
         modifier =
           Modifier
-            .width(92.dp)
-            .height(134.dp),
+            .width(voiceOrbSize)
+            .height(voiceContentHeight),
       ) {
         VoiceGestureLabel(
-          title = stringResource(R.string.double_tap),
+          title = stringResource(R.string.open),
           detail = stringResource(R.string.thread),
           accent = colors.voiceAccent,
+          onClick = onOpenThread,
+          onClickLabel = stringResource(R.string.open_thread),
           verticalPadding = 0.dp,
           modifier =
             Modifier
               .align(Alignment.TopCenter)
-              .offset(y = (-4).dp)
+              .height(48.dp)
               .fillMaxWidth(),
         )
         VoiceOrb(
           accent = accent,
           containerColor = containerColor,
           pulse = dictatePreview || state != RealtimeVoiceButtonState.IDLE,
-          size = 92.dp,
+          size = voiceOrbSize,
           modifier =
             Modifier
               .align(Alignment.Center)
+              .offset(y = voiceControlOffset)
               .combinedClickable(
-                enabled = !dictatePreview,
+                enabled = liveEnabled,
+                onClickLabel = liveClickLabel,
                 role = Role.Button,
                 onClick = toggleLive,
                 onDoubleClick = onOpenThread,
-                onLongClick = startDictate,
-              ),
+                onLongClickLabel = dictateLabel.takeIf { dictateEnabled },
+                onLongClick = startDictate.takeIf { dictateEnabled },
+              ).semantics {
+                contentDescription = liveVoiceDescription
+              },
         ) {
           if (
             dictatePreview ||
@@ -619,8 +679,8 @@ private fun VoiceHomeMode(
           Text(
             text = status,
             color = colors.textMuted,
-            fontSize = 9.sp,
-            lineHeight = 10.sp,
+            fontSize = 12.sp,
+            lineHeight = 12.sp,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -637,16 +697,16 @@ private fun VoiceHomeMode(
         detail = stringResource(R.string.live),
         accent = colors.voiceAccent,
         onClick = if (liveEnabled) toggleLive else null,
+        onClickLabel = liveClickLabel,
         modifier =
           Modifier
-            .offset(x = (-6).dp)
+            .offset(y = voiceControlOffset)
             .weight(1f),
       )
     }
   }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VoiceGestureLabel(
   title: String,
@@ -654,15 +714,15 @@ private fun VoiceGestureLabel(
   accent: Color,
   modifier: Modifier = Modifier,
   onClick: (() -> Unit)? = null,
-  onDoubleClick: (() -> Unit)? = null,
+  onClickLabel: String? = null,
   verticalPadding: androidx.compose.ui.unit.Dp = 10.dp,
 ) {
   val interactionModifier =
-    if (onClick != null || onDoubleClick != null) {
-      Modifier.combinedClickable(
+    if (onClick != null) {
+      Modifier.clickable(
         role = Role.Button,
-        onClick = { onClick?.invoke() },
-        onDoubleClick = onDoubleClick,
+        onClickLabel = onClickLabel,
+        onClick = onClick,
       )
     } else {
       Modifier
@@ -671,22 +731,29 @@ private fun VoiceGestureLabel(
     modifier =
       modifier
         .then(interactionModifier)
-        .padding(vertical = verticalPadding),
+        .then(
+          if (onClick != null) {
+            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+          } else {
+            Modifier
+          },
+        ).padding(vertical = verticalPadding),
     horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.Center,
   ) {
     Text(
       text = title,
       color = accent,
-      fontSize = 10.sp,
-      lineHeight = 10.sp,
+      fontSize = 12.sp,
+      lineHeight = 14.sp,
       fontWeight = FontWeight.SemiBold,
       textAlign = TextAlign.Center,
     )
     Text(
       text = detail,
       color = OpenClawWearTheme.colors.textMuted,
-      fontSize = 9.sp,
-      lineHeight = 9.sp,
+      fontSize = 12.sp,
+      lineHeight = 14.sp,
       textAlign = TextAlign.Center,
       maxLines = 1,
     )
@@ -704,6 +771,13 @@ private fun ThreadVoiceMode(
 ) {
   val colors = OpenClawWearTheme.colors
   val listState = rememberTransformingLazyColumnState()
+  val liveVoiceDescription = stringResource(R.string.live_voice)
+  val liveClickLabel =
+    if (realtimeActive) {
+      stringResource(R.string.stop_live_voice)
+    } else {
+      stringResource(R.string.start_live_voice)
+    }
   Box(modifier = Modifier.fillMaxSize()) {
     TransformingLazyColumn(
       modifier =
@@ -720,8 +794,8 @@ private fun ThreadVoiceMode(
           Text(
             text = stringResource(R.string.no_live_conversation),
             color = colors.textMuted,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 30.dp, vertical = 20.dp),
           )
@@ -748,11 +822,12 @@ private fun ThreadVoiceMode(
         modifier =
           Modifier
             .width(70.dp)
-            .height(34.dp)
-            .background(colors.surfaceRaised, RoundedCornerShape(17.dp))
-            .border(1.dp, colors.borderStrong, RoundedCornerShape(17.dp))
+            .height(48.dp)
+            .background(colors.surfaceRaised, RoundedCornerShape(24.dp))
+            .border(1.dp, colors.borderStrong, RoundedCornerShape(24.dp))
             .clickable(
               enabled = inputEnabled && !actionBusy && !realtimeActive,
+              onClickLabel = stringResource(R.string.type),
               role = Role.Button,
               onClick = onType,
             ),
@@ -766,14 +841,14 @@ private fun ThreadVoiceMode(
             } else {
               colors.textMuted
             },
-          fontSize = 10.sp,
+          fontSize = 12.sp,
           fontWeight = FontWeight.SemiBold,
         )
       }
       Box(
         modifier =
           Modifier
-            .size(36.dp)
+            .size(48.dp)
             .background(
               color = if (realtimeActive) colors.voiceAccent else colors.surfaceRaised,
               shape = CircleShape,
@@ -783,9 +858,12 @@ private fun ThreadVoiceMode(
               shape = CircleShape,
             ).clickable(
               enabled = realtimeActive || (inputEnabled && !actionBusy),
+              onClickLabel = liveClickLabel,
               role = Role.Button,
               onClick = onRealtimeTalk,
-            ),
+            ).semantics {
+              contentDescription = liveVoiceDescription
+            },
         contentAlignment = Alignment.Center,
       ) {
         MicrophoneGlyph(
@@ -996,7 +1074,7 @@ private fun RealtimeTalkBubble(entry: WearRealtimeTalkEntry) {
           stringResource(R.string.agent)
         }.uppercase(),
       color = if (isUser) foreground.copy(alpha = 0.72f) else colors.textMuted,
-      fontSize = 9.sp,
+      fontSize = 10.sp,
       fontWeight = FontWeight.Bold,
       letterSpacing = 0.8.sp,
     )
@@ -1012,7 +1090,7 @@ private fun RealtimeTalkBubble(entry: WearRealtimeTalkEntry) {
       Text(
         text = stringResource(R.string.live).uppercase(),
         color = colors.warning,
-        fontSize = 9.sp,
+        fontSize = 10.sp,
         fontWeight = FontWeight.Bold,
       )
     }
@@ -1122,9 +1200,6 @@ private fun ControlsPage(
 ) {
   val gatewayConnected = snapshot.gatewayState == WearGatewayState.CONNECTED
   WearPage(pageLabel = stringResource(R.string.controls)) {
-    item {
-      ConnectionPanel(snapshot = snapshot)
-    }
     snapshot.errorText?.takeIf(String::isNotBlank)?.let { error ->
       item { InlineError(text = error) }
     }
@@ -1143,6 +1218,9 @@ private fun ControlsPage(
         enabled = gatewayControlSupported && !actionBusy,
         onClick = { onGatewayEnabledChange(!gatewayConnected) },
       )
+    }
+    item {
+      ConnectionPanel(snapshot = snapshot)
     }
     item {
       ThemeModeSelector(
@@ -1206,45 +1284,29 @@ private fun ConnectionStateScreen(
   failure: WearConversationFailure?,
   onRefresh: () -> Unit,
 ) {
-  val colors = OpenClawWearTheme.colors
-  val listState = rememberTransformingLazyColumnState()
-  ScreenScaffold(scrollState = listState) { contentPadding ->
-    TransformingLazyColumn(
-      modifier =
-        Modifier
-          .fillMaxSize()
-          .background(colors.canvas),
-      state = listState,
-      contentPadding = contentPadding,
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      item {
-        OpenClawHeader(pageLabel = stringResource(R.string.chat))
-      }
-      item {
-        EmptyPanel(
-          title =
-            if (loading) {
-              stringResource(R.string.checking_phone)
-            } else {
-              failureTitle(failure)
-            },
-          detail =
-            if (loading) {
-              stringResource(R.string.reading_conversation)
-            } else {
-              failureDetail(failure)
-            },
-        )
-      }
-      item {
-        SecondaryButton(
-          label = stringResource(R.string.retry),
-          enabled = !loading,
-          onClick = onRefresh,
-        )
-      }
+  WearPage(pageLabel = stringResource(R.string.chat)) {
+    item {
+      EmptyPanel(
+        title =
+          if (loading) {
+            stringResource(R.string.checking_phone)
+          } else {
+            failureTitle(failure)
+          },
+        detail =
+          if (loading) {
+            stringResource(R.string.reading_conversation)
+          } else {
+            failureDetail(failure)
+          },
+      )
+    }
+    item {
+      SecondaryButton(
+        label = stringResource(R.string.retry),
+        enabled = !loading,
+        onClick = onRefresh,
+      )
     }
   }
 }
@@ -1252,10 +1314,11 @@ private fun ConnectionStateScreen(
 @Composable
 private fun WearPage(
   pageLabel: String,
-  content: androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope.() -> Unit,
+  content: WearPageScope.() -> Unit,
 ) {
   val colors = OpenClawWearTheme.colors
   val listState = rememberTransformingLazyColumnState()
+  val transformationSpec = rememberTransformationSpec()
   ScreenScaffold(scrollState = listState) { contentPadding ->
     TransformingLazyColumn(
       modifier =
@@ -1264,13 +1327,45 @@ private fun WearPage(
           .background(colors.canvas),
       state = listState,
       contentPadding = contentPadding,
+      flingBehavior = TransformingLazyColumnDefaults.snapFlingBehavior(listState),
+      rotaryScrollableBehavior = RotaryScrollableDefaults.snapBehavior(listState),
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       item {
         OpenClawHeader(pageLabel = pageLabel)
       }
-      content()
+      WearPageScope(
+        lazyScope = this,
+        transformationSpec = transformationSpec,
+      ).content()
+    }
+  }
+}
+
+private class WearPageScope(
+  private val lazyScope: TransformingLazyColumnScope,
+  private val transformationSpec: TransformationSpec,
+) {
+  fun item(
+    key: Any? = null,
+    contentType: Any? = null,
+    content: @Composable () -> Unit,
+  ) {
+    lazyScope.item(key = key, contentType = contentType) {
+      Box(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+              with(transformationSpec) {
+                applyContainerTransformation(scrollProgress)
+              }
+            }.transformedHeight(this, transformationSpec),
+        contentAlignment = Alignment.Center,
+      ) {
+        content()
+      }
     }
   }
 }
@@ -1432,7 +1527,7 @@ private fun MessageBubble(message: WearChatMessage) {
           WearChatRole.SYSTEM -> stringResource(R.string.system)
         }.uppercase(),
       color = if (isUser) foreground.copy(alpha = 0.72f) else colors.textMuted,
-      fontSize = 9.sp,
+      fontSize = 10.sp,
       fontWeight = FontWeight.Bold,
       letterSpacing = 0.8.sp,
     )
@@ -1462,7 +1557,7 @@ private fun StreamingBubble(text: String) {
     Text(
       text = stringResource(R.string.agent_working).uppercase(),
       color = colors.warning,
-      fontSize = 9.sp,
+      fontSize = 10.sp,
       fontWeight = FontWeight.Bold,
       letterSpacing = 0.8.sp,
     )
@@ -1613,7 +1708,7 @@ private fun ThemeModeOption(
   Box(
     modifier =
       modifier
-        .height(40.dp)
+        .height(48.dp)
         .background(
           color = if (selected) colors.primary else Color.Transparent,
           shape = RoundedCornerShape(9.dp),
@@ -1651,15 +1746,17 @@ private fun SelectionButton(
       ButtonDefaults.buttonColors(
         containerColor = if (selected) colors.primary else colors.surfaceRaised,
         contentColor = if (selected) colors.primaryText else colors.text,
+        secondaryContentColor = if (selected) colors.primaryText else colors.text,
         disabledContainerColor =
           if (selected) colors.primary else colors.surface,
         disabledContentColor =
+          if (selected) colors.primaryText else colors.textMuted,
+        disabledSecondaryContentColor =
           if (selected) colors.primaryText else colors.textMuted,
       ),
     modifier =
       Modifier
         .fillMaxWidth()
-        .padding(horizontal = 12.dp)
         .border(
           width = 1.dp,
           color =
@@ -1670,22 +1767,22 @@ private fun SelectionButton(
             },
           shape = RoundedCornerShape(26.dp),
         ),
+    secondaryLabel = {
+      Text(
+        text = detail,
+        fontSize = 10.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    },
     label = {
-      Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-          text = title,
-          fontSize = 14.sp,
-          fontWeight = FontWeight.SemiBold,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = detail,
-          fontSize = 10.sp,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
+      Text(
+        text = title,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
     },
   )
 }
@@ -1708,6 +1805,11 @@ private fun ActionButton(
         disabledContainerColor = colors.surface,
         disabledContentColor = colors.textMuted,
       ),
+    contentPadding =
+      PaddingValues(
+        horizontal = 8.dp,
+        vertical = ButtonDefaults.ButtonVerticalPadding,
+      ),
     modifier = modifier,
     label = {
       Text(
@@ -1715,6 +1817,8 @@ private fun ActionButton(
         modifier = Modifier.fillMaxWidth(),
         fontWeight = FontWeight.SemiBold,
         textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
     },
   )

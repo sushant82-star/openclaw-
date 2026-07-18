@@ -57,9 +57,9 @@ describe("mobile-release-ref", () => {
       mobileReleaseRefFor({
         platform: "android",
         version: "2026.6.10",
-        versionCode: "2026061008",
+        versionCode: "2026061099",
       }),
-    ).toBe("refs/openclaw/mobile-releases/android/2026.6.10-2026061008");
+    ).toBe("refs/openclaw/mobile-releases/android/2026.6.10-2026061099");
   });
 
   it("validates platform-specific numeric identities", () => {
@@ -137,6 +137,34 @@ describe("mobile-release-ref", () => {
       expect(recordMobileReleaseRef(options).status).toBe("already-recorded");
       expect(resolveMobileReleaseRef(options)).toMatchObject({
         ref: "refs/openclaw/mobile-releases/ios/2026.6.10-8",
+        sha: fixture.sha,
+      });
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("records and resolves a shipped phone-only code ending in 99", () => {
+    const fixture = createFixtureRepo();
+    try {
+      const options = {
+        build: null,
+        command: "record" as const,
+        platform: "android" as const,
+        remote: fixture.remote,
+        rootDir: fixture.root,
+        sha: "HEAD",
+        version: "2026.6.10",
+        versionCode: "2026061099",
+      };
+
+      expect(recordMobileReleaseRef(options)).toMatchObject({
+        ref: "refs/openclaw/mobile-releases/android/2026.6.10-2026061099",
+        sha: fixture.sha,
+        status: "created",
+      });
+      expect(resolveMobileReleaseRef({ ...options, command: "resolve" })).toMatchObject({
+        ref: "refs/openclaw/mobile-releases/android/2026.6.10-2026061099",
         sha: fixture.sha,
       });
     } finally {

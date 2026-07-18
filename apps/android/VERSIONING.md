@@ -6,8 +6,8 @@ Android release builds use pinned app metadata instead of auto-bumping `build.gr
 
 - `apps/android/version.json` is the source of truth.
 - `version` is the Play `versionName` and uses CalVer: `YYYY.M.D`.
-- `versionCode` uses `YYYYMMDDNN`, where phone build number `NN` is `01` through `49`.
-- The matching Wear APK reserves `51` through `99` by adding `50` to the pinned phone `versionCode`; Play requires a unique code per form factor under the shared application ID.
+- `versionCode` uses `YYYYMMDDNN`. Persisted phone-only releases and their historical release refs retain the shipped `01` through `99` build-number range.
+- A paired phone-and-Wear Play archive or release requires phone build number `NN` to be `01` through `49`. The matching Wear bundle adds `50` and uses `51` through `99`; Play requires a unique code per form factor under the shared application ID.
 - `apps/android/Config/Version.properties` is generated from `version.json` and read by Gradle.
 - `apps/android/CHANGELOG.md` is the Android-only changelog and release-note source.
 - `apps/android/fastlane/metadata/android/en-US/release_notes.txt` is generated from the changelog.
@@ -18,6 +18,13 @@ Examples:
 - `versionCode = 2026060201`
 - matching Wear `versionCode = 2026060251`
 - another upload on the same release train: `versionCode = 2026060202`
+
+Phone-only version codes ending in `50` through `99` remain valid inputs for
+pinning, syncing, historical release-ref resolution, and standalone APK builds.
+They cannot be used as the phone side of a paired Wear release. For an
+unpublished build, repin to an unused `01` through `49` code. If the phone code
+was already published, advance to a newer CalVer release prefix before pairing
+Wear; never lower the published phone version code on the same release train.
 
 ## Commands
 
@@ -51,9 +58,9 @@ Recommended workflow:
 3. Update `apps/android/CHANGELOG.md`, then run `pnpm android:version:sync` again if needed.
 4. Run `MATCH_PASSWORD=<signing repo password> pnpm android:release:signing:sync:pull` to materialize encrypted Android signing assets from `apps-signing`.
 5. Run `pnpm android:release:preflight` to validate Play auth, signing, synced versioning, and release notes.
-6. Run `pnpm android:screenshots` to refresh raw Google Play screenshots with the script-managed no-cutout emulator.
-7. Run `pnpm android:release:archive` to produce the signed phone Play AAB, Wear AAB, and third-party APK.
-8. Run `pnpm android:release:upload` to upload metadata, screenshots, the phone AAB, and the Wear AAB to their phone and `wear:` tracks in one atomic Google Play edit.
+6. From the intended clean commit, run `pnpm android:screenshots` to refresh phone and Wear Google Play screenshots with the two script-managed emulators and per-locale capture manifests.
+7. Run `pnpm android:release:archive` to produce the signed phone Play AAB, Wear AAB, third-party APK, checksums, and `apps/android/build/release-artifacts/release-manifest.json`.
+8. Run `pnpm android:release:upload` to validate the current SHA/version/code/hash provenance, then upload metadata, screenshots, the phone AAB, and the Wear AAB to their phone and `wear:` tracks in one atomic Google Play edit. If provenance is missing or stale, rerun the archive step from the intended clean commit.
 9. For a regular final or correction OpenClaw release, let `OpenClaw Release Publish` dispatch the protected `Android Release` workflow. It builds the signed third-party APK from the exact tag and attaches the verified APK, checksum manifest, and GitHub provenance before the release draft can publish. Before tagging a correction with its own package version, increment the pinned `versionCode`; the workflow verifies it is higher than the preceding final or correction APK. A same-commit fallback correction reuses the base release's verified APK and adds provenance for the correction tag.
 10. Complete production rollout manually in Google Play Console when needed.
 

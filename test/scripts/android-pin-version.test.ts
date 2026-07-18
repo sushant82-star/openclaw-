@@ -128,6 +128,26 @@ describe("pinAndroidVersion", () => {
     expect(resolveAndroidVersion(rootDir).versionCode).toBe(2026060202);
   });
 
+  it("preserves explicit phone-only versionCodes through build number 99", () => {
+    for (const explicitVersionCode of [2026060250, 2026060299]) {
+      const rootDir = writeAndroidFixture({
+        version: "2026.6.2",
+        versionCode: 2026060201,
+        prefix: "openclaw-android-pin-",
+      });
+      const result = pinAndroidVersion({
+        explicitVersion: "2026.6.2",
+        explicitVersionCode,
+        fromGateway: false,
+        rootDir,
+        sync: false,
+      });
+
+      expect(result.nextVersionCode).toBe(explicitVersionCode);
+      expect(resolveAndroidVersion(rootDir).versionCode).toBe(explicitVersionCode);
+    }
+  });
+
   it("can skip syncing checked-in artifacts when requested", () => {
     const rootDir = writeAndroidFixture({
       version: "2026.6.2",

@@ -21,12 +21,22 @@ fun requireOpenClawAndroidVersionProperty(name: String): String =
     ?: error("Missing $name in Config/Version.properties. Run `pnpm android:version:sync`.")
 
 val openClawAndroidPhoneVersionCode = requireOpenClawAndroidVersionProperty("OPENCLAW_ANDROID_VERSION_CODE").toInt()
-val openClawAndroidBuildNumber = openClawAndroidPhoneVersionCode % 100
-check(openClawAndroidBuildNumber in 1..49) {
-  "Android build number must be 01 through 49; Wear reserves 51 through 99."
-}
 val openClawAndroidWearVersionCode = openClawAndroidPhoneVersionCode + 50
-check(openClawAndroidWearVersionCode <= 2_100_000_000) { "Wear versionCode exceeds the Android platform maximum." }
+
+val validatePairedWearVersionCode =
+  tasks.register("validatePairedWearVersionCode") {
+    val phoneVersionCode = openClawAndroidPhoneVersionCode
+    val wearVersionCode = openClawAndroidWearVersionCode
+    inputs.property("phoneVersionCode", phoneVersionCode)
+    inputs.property("wearVersionCode", wearVersionCode)
+    doLast {
+      val buildNumber = phoneVersionCode % 100
+      check(buildNumber in 1..49) {
+        "Paired Wear builds require a phone build number from 01 through 49; 50 through 99 remain phone-only. Pin the next Android release version before building Wear."
+      }
+      check(wearVersionCode <= 2_100_000_000) { "Wear versionCode exceeds the Android platform maximum." }
+    }
+  }
 
 // Data Layer delivery requires the phone and watch packages to share one certificate.
 evaluationDependsOn(":app")
@@ -79,6 +89,16 @@ android {
   lint {
     lintConfig = rootProject.file("app/lint.xml")
     warningsAsErrors = true
+  }
+
+  testOptions {
+    unitTests.isIncludeAndroidResources = true
+  }
+}
+
+androidComponents {
+  onVariants(selector().withBuildType("release")) { variant ->
+    variant.lifecycleTasks.registerPreBuild(validatePairedWearVersionCode)
   }
 }
 

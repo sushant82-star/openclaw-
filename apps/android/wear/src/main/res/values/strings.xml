@@ -9,11 +9,15 @@
     <string name="real_time_audio_failed">Watch audio failed</string>
     <string name="dictate">Dictate</string>
     <string name="live">Live</string>
+    <string name="live_voice">Live voice</string>
+    <string name="start_live_voice">Start live voice</string>
+    <string name="stop_live_voice">Stop live voice</string>
     <string name="thread">Thread</string>
+    <string name="open">Open</string>
+    <string name="open_thread">Open thread</string>
     <string name="swipe_between_voice_modes">← Swipe →</string>
     <string name="hold">Hold</string>
     <string name="tap">Tap</string>
-    <string name="double_tap">Double tap</string>
     <string name="no_live_conversation">Start Live to see the conversation here.</string>
     <string name="type">Type</string>
     <string name="message">Message</string>

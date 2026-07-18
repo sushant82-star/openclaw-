@@ -7,6 +7,7 @@ import {
   extractChangelogSection,
   normalizeGatewayVersionToPinnedAndroidVersion,
   normalizePinnedAndroidVersion,
+  pairedAndroidWearVersionCode,
   renderAndroidReleaseNotes,
   renderAndroidVersionProperties,
   resolveAndroidVersion,
@@ -159,6 +160,23 @@ describe("resolveAndroidVersion", () => {
     expect(() => resolveAndroidVersion(rootDir)).toThrow(
       "Expected 2026060201 through 2026060299 for version 2026.6.2",
     );
+  });
+
+  it("preserves the shipped phone-only build-number range through 99", () => {
+    for (const versionCode of [2026060249, 2026060250, 2026060299]) {
+      const rootDir = writeAndroidFixture({ version: "2026.6.2", versionCode });
+      expect(resolveAndroidVersion(rootDir).versionCode).toBe(versionCode);
+    }
+  });
+
+  it("reserves build numbers 01 through 49 only at the paired Wear boundary", () => {
+    expect(pairedAndroidWearVersionCode(2026060201, "2026.6.2")).toBe(2026060251);
+    expect(pairedAndroidWearVersionCode(2026060249, "2026.6.2")).toBe(2026060299);
+    for (const versionCode of [2026060250, 2026060299]) {
+      expect(() => pairedAndroidWearVersionCode(versionCode, "2026.6.2")).toThrow(
+        "build numbers 50 through 99 remain valid only for phone-only releases",
+      );
+    }
   });
 });
 
