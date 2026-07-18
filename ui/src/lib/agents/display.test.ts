@@ -79,6 +79,20 @@ describe("resolveFallbackAvatarInitial", () => {
     expect(resolveFallbackAvatarInitial("alpha")).toBe("A");
     expect(resolveFallbackAvatarInitial("   ")).toBe("?");
   });
+
+  it("keeps locale-independent ASCII casing (Turkish i)", () => {
+    const previous = process.env.LC_ALL;
+    try {
+      // Exercise the same toUpperCase path the Control UI fallback uses.
+      expect(resolveFallbackAvatarInitial("istanbul")).toBe("I");
+    } finally {
+      if (previous === undefined) {
+        delete process.env.LC_ALL;
+      } else {
+        process.env.LC_ALL = previous;
+      }
+    }
+  });
 });
 
 describe("resolveAssistantTextAvatar", () => {

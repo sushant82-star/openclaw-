@@ -330,11 +330,12 @@ export function resolveFallbackAvatarInitial(label: string): string {
   }
   if (avatarInitialSegmenter) {
     for (const { segment } of avatarInitialSegmenter.segment(trimmed)) {
-      return segment.toLocaleUpperCase();
+      // Keep the prior locale-independent casing contract (toUpperCase, not toLocaleUpperCase).
+      return segment.toUpperCase();
     }
   }
   const firstCodePoint = Array.from(trimmed)[0];
-  return firstCodePoint ? firstCodePoint.toLocaleUpperCase() : "?";
+  return firstCodePoint ? firstCodePoint.toUpperCase() : "?";
 }
 
 export function agentBadgeText(agentId: string, defaultId: string | null) {
