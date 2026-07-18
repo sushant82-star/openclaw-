@@ -58,10 +58,12 @@ describe("listGatewayMethods", () => {
   });
 
   it("appends new methods after model probing without shifting older method indices", () => {
-    expect(listGatewayMethods().slice(-7)).toEqual([
+    expect(listGatewayMethods().slice(-9)).toEqual([
       "models.probe",
       "migrations.memory.plan",
       "migrations.memory.apply",
+      "safety.events.list",
+      "safety.events.summary",
       "ui.command",
       "approval.history",
       "plugin.surface.refresh",
@@ -126,7 +128,7 @@ describe("listGatewayMethods", () => {
       "exec.approval.get",
     ]);
     expect(methods).toContain("tts.speak");
-    expect(coreMethods.slice(-14)).toEqual([
+    expect(coreMethods.slice(-16)).toEqual([
       "sessions.catalog.continue",
       "sessions.catalog.archive",
       "approval.get",
@@ -137,6 +139,8 @@ describe("listGatewayMethods", () => {
       "models.probe",
       "migrations.memory.plan",
       "migrations.memory.apply",
+      "safety.events.list",
+      "safety.events.summary",
       "ui.command",
       "approval.history",
       "plugin.surface.refresh",

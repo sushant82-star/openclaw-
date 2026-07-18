@@ -2,6 +2,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type {
+  AISafetyEventMetadata,
+  DiagnosticAISafetyEventPayload,
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
   OpenClawPluginHttpRouteHandler,
@@ -556,6 +558,26 @@ function recordModelUsage(
   );
 }
 
+// Unified low-cardinality counter for all AI safety taxonomy events.
+// Labels are limited to {event_type, severity, channel} to stay within
+// MAX_PROMETHEUS_SERIES=2048. High-cardinality fields (tool_name, eval_name,
+// session_id) are excluded; use OTEL per-event counters for finer breakdowns.
+function recordAISafetyEvent(
+  store: PrometheusMetricStore,
+  evt: DiagnosticAISafetyEventPayload,
+  _metadata: AISafetyEventMetadata,
+): void {
+  store.counter(
+    "openclaw_ai_safety_events_total",
+    "AI safety taxonomy events by event type, severity, and channel.",
+    {
+      event_type: lowCardinalityLabel(evt.type),
+      severity: lowCardinalityLabel("severity" in evt ? evt.severity : undefined, "none"),
+      channel: lowCardinalityLabel(evt.channel, "none"),
+    },
+  );
+}
+
 function recordDiagnosticEvent(
   store: PrometheusMetricStore,
   evt: DiagnosticEventPayload,
@@ -993,6 +1015,7 @@ function recordDiagnosticEvent(
         numericValue(evt.bytes),
         BYTE_BUCKETS,
       );
+      break;
     default:
   }
 }
@@ -1022,12 +1045,14 @@ function createMetricsHandler(store: PrometheusMetricStore): OpenClawPluginHttpR
 export function createDiagnosticsPrometheusExporter() {
   const store = createPrometheusMetricStore();
   let unsubscribe: (() => void) | undefined;
+  let unsubscribeAISafety: (() => void) | undefined;
 
   const service = {
     id: "diagnostics-prometheus",
     start(ctx) {
       const subscribe = ctx.internalDiagnostics?.onEvent;
-      if (!subscribe) {
+      const subscribeAISafety = ctx.internalDiagnostics?.onAISafetyEvent;
+      if (!subscribe || !subscribeAISafety) {
         ctx.logger.error("diagnostics-prometheus: internal diagnostics capability unavailable");
         return;
       }
@@ -1037,6 +1062,15 @@ export function createDiagnosticsPrometheusExporter() {
         } catch (err) {
           ctx.logger.error(
             `diagnostics-prometheus: event handler failed (${event.type}): ${safeErrorMessage(err)}`,
+          );
+        }
+      });
+      unsubscribeAISafety = subscribeAISafety((event, metadata) => {
+        try {
+          recordAISafetyEvent(store, event, metadata);
+        } catch (err) {
+          ctx.logger.error(
+            `diagnostics-prometheus: ai safety event handler failed (${event.type}): ${safeErrorMessage(err)}`,
           );
         }
       });
@@ -1051,6 +1085,8 @@ export function createDiagnosticsPrometheusExporter() {
     stop() {
       unsubscribe?.();
       unsubscribe = undefined;
+      unsubscribeAISafety?.();
+      unsubscribeAISafety = undefined;
       store.reset();
     },
   } satisfies OpenClawPluginService;

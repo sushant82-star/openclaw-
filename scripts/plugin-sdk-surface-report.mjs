@@ -273,7 +273,8 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +1: ingress-effect-once factory.
       // +3: bounded raw transcript cursor request, result, and reader.
       // +3: bounded visible transcript cursor request, result, and reader.
-      8164,
+      // +11: host-observable AI safety taxonomy event and metadata types.
+      8175,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
