@@ -168,19 +168,25 @@ end
 
 def wear_version_code(phone_version_code)
   build_number = phone_version_code % 100
-  UI.user_error!("Android phone versionCode build number must be 01 through 49.") unless (1..49).cover?(build_number)
-  phone_version_code + 50
+  UI.user_error!("Paired Wear releases require a phone versionCode build number from 01 through 49; 50 through 99 remain phone-only. Pin the next Android release version before releasing Wear.") unless (1..49).cover?(build_number)
+  version_code = phone_version_code + 50
+  UI.user_error!("Wear versionCode exceeds the Android platform maximum.") if version_code > 2_100_000_000
+  version_code
 end
 
-def sync_android_changelog!(version_code)
+def sync_android_changelog!(version_code, include_wear: false)
   validate_android_release_notes!
 
   changelog_path = android_changelog_path(version_code)
   FileUtils.mkdir_p(File.dirname(changelog_path))
   File.write(changelog_path, File.read(android_release_notes_path))
-  wear_changelog_path = android_changelog_path(wear_version_code(version_code))
-  File.write(wear_changelog_path, File.read(android_release_notes_path))
-  [changelog_path, wear_changelog_path]
+  paths = [changelog_path]
+  if include_wear
+    wear_changelog_path = android_changelog_path(wear_version_code(version_code))
+    File.write(wear_changelog_path, File.read(android_release_notes_path))
+    paths.push(wear_changelog_path)
+  end
+  paths
 end
 
 def play_metadata_languages
@@ -549,7 +555,7 @@ def upload_play_store_build!(version_metadata, upload_metadata: false, upload_im
     version_code: version_metadata.fetch(:version_code),
     sha: release_sha
   )
-  sync_android_changelog!(version_metadata.fetch(:version_code))
+  sync_android_changelog!(version_metadata.fetch(:version_code), include_wear: true)
 
   phone_artifact_path, wear_artifact_path = artifact_paths
   upload_play_builds_atomically!(

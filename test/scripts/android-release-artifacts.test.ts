@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   androidBuildMetadataGradleArgs,
   resolveAndroidBuildMetadata,
+  validateAndroidReleaseArtifactVersion,
 } from "../../apps/android/scripts/build-release-artifacts.ts";
 import { verifyAndroidReleaseSource } from "../../scripts/lib/android-release-source.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -153,6 +154,28 @@ describe("Android release artifacts", () => {
     expect(result.stdout).toContain("Release artifact: third-party apk");
     expect(result.stdout).toContain("Gradle task: :app:assembleThirdPartyRelease");
     expect(result.stdout).not.toContain("Release artifact: play aab");
+  });
+
+  it("preserves phone-only codes while rejecting them at paired artifact boundaries", () => {
+    for (const artifact of ["play", "third-party"] as const) {
+      expect(() =>
+        validateAndroidReleaseArtifactVersion({
+          artifact,
+          versionCode: 2026071799,
+          versionName: "2026.7.17",
+        }),
+      ).not.toThrow();
+    }
+
+    for (const artifact of ["all", "wear"] as const) {
+      expect(() =>
+        validateAndroidReleaseArtifactVersion({
+          artifact,
+          versionCode: 2026071750,
+          versionName: "2026.7.17",
+        }),
+      ).toThrow("build numbers 50 through 99 remain valid only for phone-only releases");
+    }
   });
 
   it("rejects unknown artifact selectors", () => {

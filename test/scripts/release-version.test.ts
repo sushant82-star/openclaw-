@@ -197,6 +197,21 @@ describe("release version planning", () => {
     ).toBe("- Previous release notes.\n");
   });
 
+  it("preserves a shipped phone-only Android build code ending in 99", () => {
+    const root = writeFixture({ androidVersionCode: 2026070199 });
+    const plan = planReleaseVersion({
+      android: true,
+      rootDir: root,
+      version: "2026.7.1",
+    });
+    applyReleaseVersionPlan(plan);
+
+    expect(readJson(path.join(root, "apps", "android", "version.json"))).toEqual({
+      version: "2026.7.1",
+      versionCode: 2026070199,
+    });
+  });
+
   it("starts a new Android train at its canonical build code", () => {
     const root = writeFixture();
     const plan = planReleaseVersion({

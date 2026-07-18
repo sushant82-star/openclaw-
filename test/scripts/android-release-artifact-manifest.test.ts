@@ -36,15 +36,19 @@ function writeArtifact(root: string, flavor: AndroidReleaseArtifactFlavor) {
   return { file, flavor, sha256: sha256(contents) };
 }
 
-function writeManifest(root: string, flavors: AndroidReleaseArtifactFlavor[] = ["play", "wear"]) {
+function writeManifest(
+  root: string,
+  flavors: AndroidReleaseArtifactFlavor[] = ["play", "wear"],
+  phoneVersionCode = PHONE_VERSION_CODE,
+) {
   return writeAndroidReleaseArtifactManifest({
     artifacts: flavors.map((flavor) => writeArtifact(root, flavor)),
     buildTimestamp: "2026-07-17T12:34:56.000Z",
     gitCommit: GIT_SHA,
-    phoneVersionCode: PHONE_VERSION_CODE,
+    phoneVersionCode,
     rootDir: root,
     versionName: VERSION,
-    wearVersionCode: PHONE_VERSION_CODE + 50,
+    wearVersionCode: phoneVersionCode + 50,
   });
 }
 
@@ -147,6 +151,32 @@ describe("Android release artifact manifest", () => {
     writeManifest(root, ["third-party"]);
 
     expect(() => validate(root)).toThrow(/missing play/u);
+  });
+
+  it("keeps phone-only archives readable but rejects their codes for paired upload", () => {
+    const phoneOnlyVersionCode = 2026071799;
+    const playRoot = makeRoot();
+    const thirdPartyRoot = makeRoot();
+
+    expect(() => writeManifest(playRoot, ["play"], phoneOnlyVersionCode)).not.toThrow();
+    expect(() =>
+      writeManifest(thirdPartyRoot, ["third-party"], phoneOnlyVersionCode),
+    ).not.toThrow();
+    expect(() =>
+      validateAndroidReleaseArtifactManifest({
+        expectedGitSha: GIT_SHA,
+        phoneVersionCode: phoneOnlyVersionCode,
+        rootDir: playRoot,
+        versionName: VERSION,
+      }),
+    ).toThrow("build numbers 50 through 99 remain valid only for phone-only releases");
+  });
+
+  it("rejects phone-only codes when a Wear artifact is archived", () => {
+    const root = makeRoot();
+    expect(() => writeManifest(root, ["play", "wear"], 2026071750)).toThrow(
+      "build numbers 50 through 99 remain valid only for phone-only releases",
+    );
   });
 
   it("rejects missing and path-escaping manifest entries", () => {

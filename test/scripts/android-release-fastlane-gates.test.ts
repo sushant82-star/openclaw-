@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const fastfilePath = path.join(process.cwd(), "apps", "android", "fastlane", "Fastfile");
+const wearBuildGradlePath = path.join(process.cwd(), "apps", "android", "wear", "build.gradle.kts");
 const playIconPath = path.join(
   process.cwd(),
   "apps",
@@ -76,6 +77,39 @@ function laneBody(source: string, name: string): string {
 }
 
 describe("Android Fastlane release upload gates", () => {
+  it("enforces the paired version range without narrowing phone-only workflows", () => {
+    const fastfile = readFastfile();
+    const syncChangelog = functionBody(fastfile, "sync_android_changelog!");
+    const metadataUpload = functionBody(fastfile, "upload_play_store_metadata!");
+    const buildUpload = functionBody(fastfile, "upload_play_store_build!");
+    const wearBuildGradle = readFileSync(wearBuildGradlePath, "utf8");
+
+    expect(fastfile).toContain("def sync_android_changelog!(version_code, include_wear: false)");
+    expect(syncChangelog).toContain("if include_wear");
+    expect(syncChangelog).toContain("wear_version_code(version_code)");
+    expect(metadataUpload).toContain(
+      "sync_android_changelog!(version_metadata.fetch(:version_code))",
+    );
+    expect(metadataUpload).not.toContain("include_wear: true");
+    expect(buildUpload).toContain(
+      "sync_android_changelog!(version_metadata.fetch(:version_code), include_wear: true)",
+    );
+    expect(fastfile).toContain("unless (1..49).cover?(build_number)");
+    expect(fastfile).toContain("50 through 99 remain phone-only");
+    expect(fastfile).toContain("if version_code > 2_100_000_000");
+
+    expect(wearBuildGradle).toContain('tasks.register("validatePairedWearVersionCode")');
+    expect(wearBuildGradle).toContain("doLast {");
+    expect(wearBuildGradle).toContain("check(buildNumber in 1..49)");
+    expect(wearBuildGradle).toContain("androidComponents {");
+    expect(wearBuildGradle).toContain(
+      "variant.lifecycleTasks.registerPreBuild(validatePairedWearVersionCode)",
+    );
+    expect(wearBuildGradle).not.toContain("check(openClawAndroidBuildNumber");
+    expect(wearBuildGradle).not.toContain("gradle.startParameter.taskNames");
+    expect(wearBuildGradle).not.toContain("gradle.taskGraph");
+  });
+
   it("preflights and records mobile release refs around Play build upload", () => {
     const fastfile = readFastfile();
     const uploadBuild = functionBody(fastfile, "upload_play_store_build!");

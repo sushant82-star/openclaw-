@@ -114,7 +114,8 @@ Release rules:
 - `apkCertificateSha256` in that manifest pins the upload certificate accepted for standalone release APKs; rotate it only with the encrypted keystore.
 - `MATCH_PASSWORD` enables Fastlane to pull encrypted Android signing assets into `apps/android/build/release-signing/` before release validation or archive builds.
 - Supported pinned Android versions use CalVer: `YYYY.M.D`.
-- Phone `versionCode` uses `YYYYMMDDNN`, where `NN` is `01` through `49`; the matching Wear APK adds `50` and uses `51` through `99`.
+- Phone `versionCode` uses `YYYYMMDDNN`. The generic phone-only and historical range remains `01` through `99`; paired phone-and-Wear Play archives/releases require phone `01` through `49`, and the matching Wear bundle adds `50` to use `51` through `99`.
+- A phone-only code ending in `50` through `99` remains readable and valid for standalone workflows, but it cannot base a paired Wear release. Repin an unpublished build to an unused `01` through `49` code, or advance an already-published build to a newer CalVer prefix before pairing Wear; never lower a published version code.
 - `pnpm android:version:pin -- --from-gateway` promotes the current root gateway version into the pinned Android release version.
 - `pnpm android:version:pin -- --version 2026.6.5 --version-code 2026060502` increments another build on the same Android release train.
 - `pnpm android:version:sync` updates generated version artifacts.

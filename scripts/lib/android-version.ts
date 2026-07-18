@@ -8,7 +8,7 @@ const ANDROID_CHANGELOG_FILE = "apps/android/CHANGELOG.md";
 const ANDROID_VERSION_PROPERTIES_FILE = "apps/android/Config/Version.properties";
 const ANDROID_RELEASE_NOTES_FILE = "apps/android/fastlane/metadata/android/en-US/release_notes.txt";
 const ANDROID_VERSION_CODE_MAX = 2_100_000_000;
-const ANDROID_PHONE_BUILD_NUMBER_MAX = 49;
+const ANDROID_PAIRED_PHONE_BUILD_NUMBER_MAX = 49;
 
 type AndroidVersionManifest = {
   version: string;
@@ -105,14 +105,31 @@ export function normalizeAndroidVersionCode(rawVersionCode: number, version: str
     raw.length !== prefix.length + 2 ||
     !Number.isInteger(suffix) ||
     suffix < 1 ||
-    suffix > ANDROID_PHONE_BUILD_NUMBER_MAX
+    suffix > 99
   ) {
     throw new Error(
-      `Invalid Android versionCode '${rawVersionCode}'. Expected ${prefix}01 through ${prefix}49 for version ${version}.`,
+      `Invalid Android versionCode '${rawVersionCode}'. Expected ${prefix}01 through ${prefix}99 for version ${version}.`,
     );
   }
 
   return rawVersionCode;
+}
+
+export function pairedAndroidWearVersionCode(rawPhoneVersionCode: number, version: string): number {
+  const phoneVersionCode = normalizeAndroidVersionCode(rawPhoneVersionCode, version);
+  const buildNumber = phoneVersionCode % 100;
+  if (buildNumber > ANDROID_PAIRED_PHONE_BUILD_NUMBER_MAX) {
+    const prefix = canonicalAndroidVersionCode(version).toString().slice(0, -2);
+    throw new Error(
+      `Invalid paired Android phone versionCode '${rawPhoneVersionCode}'. Expected ${prefix}01 through ${prefix}49 for version ${version}; build numbers 50 through 99 remain valid only for phone-only releases.`,
+    );
+  }
+
+  const wearVersionCode = phoneVersionCode + 50;
+  if (wearVersionCode > ANDROID_VERSION_CODE_MAX) {
+    throw new Error("Paired Android Wear versionCode exceeds the Android platform maximum.");
+  }
+  return wearVersionCode;
 }
 
 function readRootPackageVersion(rootDir = path.resolve(".")): string {

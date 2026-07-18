@@ -6,8 +6,8 @@ Android release builds use pinned app metadata instead of auto-bumping `build.gr
 
 - `apps/android/version.json` is the source of truth.
 - `version` is the Play `versionName` and uses CalVer: `YYYY.M.D`.
-- `versionCode` uses `YYYYMMDDNN`, where phone build number `NN` is `01` through `49`.
-- The matching Wear APK reserves `51` through `99` by adding `50` to the pinned phone `versionCode`; Play requires a unique code per form factor under the shared application ID.
+- `versionCode` uses `YYYYMMDDNN`. Persisted phone-only releases and their historical release refs retain the shipped `01` through `99` build-number range.
+- A paired phone-and-Wear Play archive or release requires phone build number `NN` to be `01` through `49`. The matching Wear bundle adds `50` and uses `51` through `99`; Play requires a unique code per form factor under the shared application ID.
 - `apps/android/Config/Version.properties` is generated from `version.json` and read by Gradle.
 - `apps/android/CHANGELOG.md` is the Android-only changelog and release-note source.
 - `apps/android/fastlane/metadata/android/en-US/release_notes.txt` is generated from the changelog.
@@ -18,6 +18,13 @@ Examples:
 - `versionCode = 2026060201`
 - matching Wear `versionCode = 2026060251`
 - another upload on the same release train: `versionCode = 2026060202`
+
+Phone-only version codes ending in `50` through `99` remain valid inputs for
+pinning, syncing, historical release-ref resolution, and standalone APK builds.
+They cannot be used as the phone side of a paired Wear release. For an
+unpublished build, repin to an unused `01` through `49` code. If the phone code
+was already published, advance to a newer CalVer release prefix before pairing
+Wear; never lower the published phone version code on the same release train.
 
 ## Commands
 

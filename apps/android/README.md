@@ -147,6 +147,12 @@ edit. It publishes the phone bundle to `GOOGLE_PLAY_TRACK` and maps the Wear
 bundle to the corresponding form-factor track (`wear:qa` for the default
 internal channel, otherwise `wear:<track>`).
 
+Generic phone-only version metadata retains build suffixes `01` through `99`
+for compatibility. A paired phone-and-Wear archive or Play release accepts only
+phone suffixes `01` through `49`, then derives the Wear code by adding `50`.
+Already-published phone-only suffixes `50` through `99` require a newer CalVer
+release prefix before Wear can be paired; the release tooling never lowers them.
+
 See `apps/android/VERSIONING.md` and `apps/android/fastlane/SETUP.md` for the release workflow.
 
 Prefer `pnpm android:release:archive`, which stamps and validates the full Git commit and one UTC build timestamp before signing. Flavor-specific direct Gradle release tasks must pass the same metadata explicitly:

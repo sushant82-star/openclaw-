@@ -19,6 +19,7 @@ import {
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  pairedAndroidWearVersionCode,
   resolveAndroidVersion,
   syncAndroidVersioning,
 } from "../../../scripts/lib/android-version.ts";
@@ -241,6 +242,17 @@ function releaseArtifacts(versionName: string): ReleaseArtifact[] {
   ];
 }
 
+export function validateAndroidReleaseArtifactVersion(options: {
+  artifact: "all" | ReleaseArtifact["flavorName"];
+  versionCode: number;
+  versionName: string;
+}): void {
+  if (options.artifact !== "all" && options.artifact !== "wear") {
+    return;
+  }
+  pairedAndroidWearVersionCode(options.versionCode, options.versionName);
+}
+
 function sha256Hex(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
@@ -374,6 +386,11 @@ function main() {
 
   syncAndroidVersioning({ mode: "check", rootDir });
   const version = resolveAndroidVersion(rootDir);
+  validateAndroidReleaseArtifactVersion({
+    artifact: options.artifact,
+    versionCode: version.versionCode,
+    versionName: version.canonicalVersion,
+  });
   const buildMetadata = resolveAndroidBuildMetadata();
   const artifacts = releaseArtifacts(version.canonicalVersion).filter(
     (artifact) => options.artifact === "all" || artifact.flavorName === options.artifact,

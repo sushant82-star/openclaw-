@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { pairedAndroidWearVersionCode } from "./lib/android-version.ts";
 
 export type AndroidReleaseArtifactFlavor = "play" | "third-party" | "wear";
 
@@ -89,6 +90,18 @@ export function writeAndroidReleaseArtifactManifest(options: {
     };
   }
 
+  if (artifacts.wear) {
+    const expectedWearVersionCode = pairedAndroidWearVersionCode(
+      options.phoneVersionCode,
+      options.versionName,
+    );
+    if (options.wearVersionCode !== expectedWearVersionCode) {
+      throw new Error(
+        `Android release artifact manifest uses Wear versionCode ${options.wearVersionCode}, expected ${expectedWearVersionCode}.`,
+      );
+    }
+  }
+
   const manifest: AndroidReleaseArtifactManifest = {
     schemaVersion: 1,
     versionName: options.versionName,
@@ -170,7 +183,6 @@ export function validateAndroidReleaseArtifactManifest(options: {
 }): AndroidReleaseArtifactManifest {
   const rootDir = path.resolve(options.rootDir);
   const expectedGitSha = requireFullGitSha(options.expectedGitSha);
-  requirePositiveVersionCode(options.phoneVersionCode, "expected phone versionCode");
   if (!options.versionName.trim()) {
     throw new Error("Android release artifact validation requires a version.");
   }
@@ -191,7 +203,10 @@ export function validateAndroidReleaseArtifactManifest(options: {
       `Android release artifacts use phone versionCode ${manifest.phoneVersionCode}, expected ${options.phoneVersionCode}.`,
     );
   }
-  const expectedWearVersionCode = options.phoneVersionCode + 50;
+  const expectedWearVersionCode = pairedAndroidWearVersionCode(
+    options.phoneVersionCode,
+    options.versionName,
+  );
   if (manifest.wearVersionCode !== expectedWearVersionCode) {
     throw new Error(
       `Android release artifacts use Wear versionCode ${manifest.wearVersionCode}, expected ${expectedWearVersionCode}.`,
