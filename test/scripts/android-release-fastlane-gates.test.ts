@@ -4,6 +4,48 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const fastfilePath = path.join(process.cwd(), "apps", "android", "fastlane", "Fastfile");
+const playIconPath = path.join(
+  process.cwd(),
+  "apps",
+  "android",
+  "fastlane",
+  "metadata",
+  "android",
+  "en-US",
+  "images",
+  "icon.png",
+);
+const wearManifestPath = path.join(
+  process.cwd(),
+  "apps",
+  "android",
+  "wear",
+  "src",
+  "main",
+  "AndroidManifest.xml",
+);
+const wearAdaptiveIconPath = path.join(
+  process.cwd(),
+  "apps",
+  "android",
+  "wear",
+  "src",
+  "main",
+  "res",
+  "mipmap-anydpi-v26",
+  "ic_launcher.xml",
+);
+const wearLauncherForegroundPath = path.join(
+  process.cwd(),
+  "apps",
+  "android",
+  "wear",
+  "src",
+  "main",
+  "res",
+  "drawable",
+  "ic_openclaw_launcher_foreground.xml",
+);
 
 function readFastfile(): string {
   return readFileSync(fastfilePath, "utf8");
@@ -98,6 +140,7 @@ describe("Android Fastlane release upload gates", () => {
       releaseUpload.indexOf("upload_play_store_build!"),
     );
     expect(releaseUpload).toContain('ENV["SUPPLY_UPLOAD_SCREENSHOTS"] = "1"');
+    expect(releaseUpload).toContain("upload_images: true");
     expect(releaseUpload).toContain("upload_screenshots: true");
     expect(screenshotCapture.match(/--form-factor/g)).toHaveLength(1);
     expect(screenshotCapture).toContain('"all"');
@@ -125,5 +168,36 @@ describe("Android Fastlane release upload gates", () => {
     expect(metadataUpload).toContain(
       "validate_android_screenshots!(upload_screenshots: true, expected_git_sha: release_git_sha)",
     );
+  });
+
+  it("ships the canonical OpenClaw icon in Wear and Play formats", () => {
+    const playIcon = readFileSync(playIconPath);
+    expect(playIcon.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(playIcon.readUInt32BE(16)).toBe(512);
+    expect(playIcon.readUInt32BE(20)).toBe(512);
+    expect(playIcon[24]).toBe(8);
+    expect(playIcon[25]).toBe(6);
+    expect(playIcon.byteLength).toBeLessThanOrEqual(1024 * 1024);
+
+    const wearManifest = readFileSync(wearManifestPath, "utf8");
+    expect(wearManifest).toContain('android:icon="@mipmap/ic_launcher"');
+    expect(wearManifest).toContain('android:roundIcon="@mipmap/ic_launcher_round"');
+
+    const wearAdaptiveIcon = readFileSync(wearAdaptiveIconPath, "utf8");
+    expect(wearAdaptiveIcon).toContain(
+      '<foreground android:drawable="@drawable/ic_openclaw_launcher_foreground" />',
+    );
+
+    const wearLauncherForeground = readFileSync(wearLauncherForegroundPath, "utf8");
+    expect(wearLauncherForeground).toContain('android:scaleX="0.5"');
+    expect(wearLauncherForeground).toContain('android:scaleY="0.5"');
+    expect(wearLauncherForeground).toContain(
+      "M60,10C30,10 15,35 15,55C15,75 30,95 45,100L45,110L55,110L55,100",
+    );
+    expect(wearLauncherForeground).toContain("#FFFF4D4D");
+    expect(wearLauncherForeground).toContain("#FF991B1B");
+    expect(wearLauncherForeground).toContain("#050810");
+    expect(wearLauncherForeground).toContain("#00E5CC");
+    expect(wearLauncherForeground).not.toContain("M45,67C50,71");
   });
 });

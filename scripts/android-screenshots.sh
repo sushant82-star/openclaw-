@@ -138,7 +138,9 @@ case "$FORM_FACTOR" in
     SCREENSHOT_DEVICE_PROFILE="${ANDROID_SCREENSHOT_WEAR_DEVICE_PROFILE:-wearos_large_round}"
     SCREENSHOT_SYSTEM_IMAGE="${ANDROID_SCREENSHOT_WEAR_SYSTEM_IMAGE:-system-images;android-36;android-wear-signed;${DEFAULT_SCREENSHOT_ABI}}"
     SCREENSHOT_SIZE="${ANDROID_SCREENSHOT_WEAR_SIZE:-454x454}"
-    SCREENSHOT_SETTLE_SECONDS="${ANDROID_SCREENSHOT_WEAR_SETTLE_SECONDS:-2}"
+    # Material 3 waits two seconds before fading the idle pager indicator; let
+    # that spring finish so store captures show the page content unobstructed.
+    SCREENSHOT_SETTLE_SECONDS="${ANDROID_SCREENSHOT_WEAR_SETTLE_SECONDS:-4}"
     SCREENSHOT_EMULATOR_ARGS="${ANDROID_SCREENSHOT_WEAR_EMULATOR_ARGS:-}"
     ARTIFACT_ROOT="${ROOT_DIR}/.artifacts/android-wear-screenshots/latest"
     SYSTEM_IMAGE_ENV_VAR="ANDROID_SCREENSHOT_WEAR_SYSTEM_IMAGE"

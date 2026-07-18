@@ -62,14 +62,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnDefaults
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.foundation.pager.HorizontalPager
 import androidx.wear.compose.foundation.pager.rememberPagerState
+import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.HorizontalPagerScaffold
+import androidx.wear.compose.material3.PagerScaffoldDefaults
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.TransformationSpec
+import androidx.wear.compose.material3.lazy.rememberTransformationSpec
+import androidx.wear.compose.material3.lazy.transformedHeight
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -176,6 +183,7 @@ internal fun OpenClawWearScreens(
   }
   HorizontalPagerScaffold(
     pagerState = pagerState,
+    pageIndicatorAnimationSpec = PagerScaffoldDefaults.FadeOutAnimationSpec,
     modifier =
       Modifier
         .fillMaxSize()
@@ -271,18 +279,7 @@ private fun ChatPage(
   onSpeakLatest: () -> Unit,
   onStopSpeaking: () -> Unit,
 ) {
-  val colors = OpenClawWearTheme.colors
   WearPage(pageLabel = stringResource(R.string.chat)) {
-    item {
-      ConversationIdentity(snapshot = snapshot)
-    }
-    item {
-      ConversationStatus(
-        interaction = interaction,
-        speaking = speaking,
-        gatewayConnected = snapshot.gatewayState == WearGatewayState.CONNECTED,
-      )
-    }
     item {
       Row(
         modifier =
@@ -305,6 +302,13 @@ private fun ChatPage(
         )
       }
     }
+    item {
+      ConversationStatus(
+        interaction = interaction,
+        speaking = speaking,
+        gatewayConnected = snapshot.gatewayState == WearGatewayState.CONNECTED,
+      )
+    }
     if (canAbort) {
       item {
         SecondaryButton(
@@ -313,6 +317,9 @@ private fun ChatPage(
           onClick = onAbort,
         )
       }
+    }
+    item {
+      ConversationIdentity(snapshot = snapshot)
     }
     if (snapshot.messages.isEmpty() && snapshot.streamingAssistantText.isNullOrBlank()) {
       item {
@@ -457,7 +464,7 @@ private fun VoicePage(
       Text(
         text = stringResource(R.string.swipe_between_voice_modes),
         color = colors.textMuted,
-        fontSize = 9.sp,
+        fontSize = 10.sp,
         fontWeight = FontWeight.SemiBold,
         textAlign = TextAlign.Center,
         modifier =
@@ -633,7 +640,7 @@ private fun VoiceHomeMode(
           Text(
             text = status,
             color = colors.textMuted,
-            fontSize = 9.sp,
+            fontSize = 10.sp,
             lineHeight = 10.sp,
             textAlign = TextAlign.Center,
             maxLines = 1,
@@ -699,8 +706,8 @@ private fun VoiceGestureLabel(
     Text(
       text = detail,
       color = OpenClawWearTheme.colors.textMuted,
-      fontSize = 9.sp,
-      lineHeight = 9.sp,
+      fontSize = 10.sp,
+      lineHeight = 10.sp,
       textAlign = TextAlign.Center,
       maxLines = 1,
     )
@@ -1010,7 +1017,7 @@ private fun RealtimeTalkBubble(entry: WearRealtimeTalkEntry) {
           stringResource(R.string.agent)
         }.uppercase(),
       color = if (isUser) foreground.copy(alpha = 0.72f) else colors.textMuted,
-      fontSize = 9.sp,
+      fontSize = 10.sp,
       fontWeight = FontWeight.Bold,
       letterSpacing = 0.8.sp,
     )
@@ -1026,7 +1033,7 @@ private fun RealtimeTalkBubble(entry: WearRealtimeTalkEntry) {
       Text(
         text = stringResource(R.string.live).uppercase(),
         color = colors.warning,
-        fontSize = 9.sp,
+        fontSize = 10.sp,
         fontWeight = FontWeight.Bold,
       )
     }
@@ -1136,9 +1143,6 @@ private fun ControlsPage(
 ) {
   val gatewayConnected = snapshot.gatewayState == WearGatewayState.CONNECTED
   WearPage(pageLabel = stringResource(R.string.controls)) {
-    item {
-      ConnectionPanel(snapshot = snapshot)
-    }
     snapshot.errorText?.takeIf(String::isNotBlank)?.let { error ->
       item { InlineError(text = error) }
     }
@@ -1157,6 +1161,9 @@ private fun ControlsPage(
         enabled = gatewayControlSupported && !actionBusy,
         onClick = { onGatewayEnabledChange(!gatewayConnected) },
       )
+    }
+    item {
+      ConnectionPanel(snapshot = snapshot)
     }
     item {
       ThemeModeSelector(
@@ -1220,45 +1227,29 @@ private fun ConnectionStateScreen(
   failure: WearConversationFailure?,
   onRefresh: () -> Unit,
 ) {
-  val colors = OpenClawWearTheme.colors
-  val listState = rememberTransformingLazyColumnState()
-  ScreenScaffold(scrollState = listState) { contentPadding ->
-    TransformingLazyColumn(
-      modifier =
-        Modifier
-          .fillMaxSize()
-          .background(colors.canvas),
-      state = listState,
-      contentPadding = contentPadding,
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      item {
-        OpenClawHeader(pageLabel = stringResource(R.string.chat))
-      }
-      item {
-        EmptyPanel(
-          title =
-            if (loading) {
-              stringResource(R.string.checking_phone)
-            } else {
-              failureTitle(failure)
-            },
-          detail =
-            if (loading) {
-              stringResource(R.string.reading_conversation)
-            } else {
-              failureDetail(failure)
-            },
-        )
-      }
-      item {
-        SecondaryButton(
-          label = stringResource(R.string.retry),
-          enabled = !loading,
-          onClick = onRefresh,
-        )
-      }
+  WearPage(pageLabel = stringResource(R.string.chat)) {
+    item {
+      EmptyPanel(
+        title =
+          if (loading) {
+            stringResource(R.string.checking_phone)
+          } else {
+            failureTitle(failure)
+          },
+        detail =
+          if (loading) {
+            stringResource(R.string.reading_conversation)
+          } else {
+            failureDetail(failure)
+          },
+      )
+    }
+    item {
+      SecondaryButton(
+        label = stringResource(R.string.retry),
+        enabled = !loading,
+        onClick = onRefresh,
+      )
     }
   }
 }
@@ -1266,10 +1257,11 @@ private fun ConnectionStateScreen(
 @Composable
 private fun WearPage(
   pageLabel: String,
-  content: androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope.() -> Unit,
+  content: WearPageScope.() -> Unit,
 ) {
   val colors = OpenClawWearTheme.colors
   val listState = rememberTransformingLazyColumnState()
+  val transformationSpec = rememberTransformationSpec()
   ScreenScaffold(scrollState = listState) { contentPadding ->
     TransformingLazyColumn(
       modifier =
@@ -1278,13 +1270,45 @@ private fun WearPage(
           .background(colors.canvas),
       state = listState,
       contentPadding = contentPadding,
+      flingBehavior = TransformingLazyColumnDefaults.snapFlingBehavior(listState),
+      rotaryScrollableBehavior = RotaryScrollableDefaults.snapBehavior(listState),
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       item {
         OpenClawHeader(pageLabel = pageLabel)
       }
-      content()
+      WearPageScope(
+        lazyScope = this,
+        transformationSpec = transformationSpec,
+      ).content()
+    }
+  }
+}
+
+private class WearPageScope(
+  private val lazyScope: TransformingLazyColumnScope,
+  private val transformationSpec: TransformationSpec,
+) {
+  fun item(
+    key: Any? = null,
+    contentType: Any? = null,
+    content: @Composable () -> Unit,
+  ) {
+    lazyScope.item(key = key, contentType = contentType) {
+      Box(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+              with(transformationSpec) {
+                applyContainerTransformation(scrollProgress)
+              }
+            }.transformedHeight(this, transformationSpec),
+        contentAlignment = Alignment.Center,
+      ) {
+        content()
+      }
     }
   }
 }
@@ -1446,7 +1470,7 @@ private fun MessageBubble(message: WearChatMessage) {
           WearChatRole.SYSTEM -> stringResource(R.string.system)
         }.uppercase(),
       color = if (isUser) foreground.copy(alpha = 0.72f) else colors.textMuted,
-      fontSize = 9.sp,
+      fontSize = 10.sp,
       fontWeight = FontWeight.Bold,
       letterSpacing = 0.8.sp,
     )
@@ -1476,7 +1500,7 @@ private fun StreamingBubble(text: String) {
     Text(
       text = stringResource(R.string.agent_working).uppercase(),
       color = colors.warning,
-      fontSize = 9.sp,
+      fontSize = 10.sp,
       fontWeight = FontWeight.Bold,
       letterSpacing = 0.8.sp,
     )
