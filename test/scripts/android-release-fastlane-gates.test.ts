@@ -33,8 +33,19 @@ const wearAdaptiveIconPath = path.join(
   "src",
   "main",
   "res",
-  "mipmap-anydpi-v26",
+  "mipmap-anydpi",
   "ic_launcher.xml",
+);
+const wearRoundAdaptiveIconPath = path.join(
+  process.cwd(),
+  "apps",
+  "android",
+  "wear",
+  "src",
+  "main",
+  "res",
+  "mipmap-anydpi",
+  "ic_launcher_round.xml",
 );
 const wearLauncherForegroundPath = path.join(
   process.cwd(),
@@ -217,10 +228,15 @@ describe("Android Fastlane release upload gates", () => {
     expect(wearManifest).toContain('android:icon="@mipmap/ic_launcher"');
     expect(wearManifest).toContain('android:roundIcon="@mipmap/ic_launcher_round"');
 
-    const wearAdaptiveIcon = readFileSync(wearAdaptiveIconPath, "utf8");
-    expect(wearAdaptiveIcon).toContain(
-      '<foreground android:drawable="@drawable/ic_openclaw_launcher_foreground" />',
-    );
+    for (const adaptiveIconPath of [wearAdaptiveIconPath, wearRoundAdaptiveIconPath]) {
+      const wearAdaptiveIcon = readFileSync(adaptiveIconPath, "utf8");
+      expect(wearAdaptiveIcon).toContain(
+        '<foreground android:drawable="@drawable/ic_openclaw_launcher_foreground" />',
+      );
+      expect(wearAdaptiveIcon).toContain(
+        '<monochrome android:drawable="@drawable/ic_openclaw_launcher_foreground" />',
+      );
+    }
 
     const wearLauncherForeground = readFileSync(wearLauncherForegroundPath, "utf8");
     expect(wearLauncherForeground).toContain('android:scaleX="0.5"');
