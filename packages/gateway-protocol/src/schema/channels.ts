@@ -259,6 +259,7 @@ export const TalkSessionJoinParamsSchema = closedObject({
 export const TalkSessionCreateParamsSchema = closedObject({
   sessionKey: Type.Optional(Type.String()),
   spawnedBy: Type.Optional(NonEmptyString),
+  agentConsultOwner: Type.Optional(Type.Union([Type.Literal("client"), Type.Literal("gateway")])),
   provider: Type.Optional(Type.String()),
   model: Type.Optional(Type.String()),
   voice: Type.Optional(Type.String()),

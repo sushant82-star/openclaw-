@@ -5,9 +5,12 @@ import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/n
 import type { OpenClawConfig } from "../config/types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
+import { runOutsideGatewayRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   buildRealtimeVoiceAgentConsultWorkingResponse,
+  parseRealtimeVoiceAgentConsultArgs,
 } from "../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../talk/agent-run-control-shared.js";
 import {
@@ -16,6 +19,10 @@ import {
   shouldAutoControlRealtimeVoiceAgentText,
   type RealtimeVoiceAgentControlResult,
 } from "../talk/agent-run-control.js";
+import {
+  createRealtimeVoiceAgentTalkbackQueue,
+  type RealtimeVoiceAgentTalkbackQueue,
+} from "../talk/agent-talkback-runtime.js";
 import { readSpeakableRealtimeVoiceToolResult } from "../talk/consult-question.js";
 import {
   createRealtimeVoiceForcedConsultCoordinator,
@@ -23,6 +30,10 @@ import {
   type RealtimeVoiceForcedConsultHandle,
 } from "../talk/forced-consult-coordinator.js";
 import { recordTalkObservabilityEvent } from "../talk/observability.js";
+import {
+  createRealtimeVoiceOutputMediaSession,
+  type RealtimeVoiceOutputMediaSession,
+} from "../talk/output-media.js";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   type RealtimeVoiceBrowserAudioContract,
@@ -39,6 +50,7 @@ import {
 import {
   createRealtimeVoiceBridgeSession,
   type RealtimeVoiceBridgeSession,
+  type RealtimeVoiceBridgeSessionParams,
 } from "../talk/session-runtime.js";
 import {
   type TalkEvent,
@@ -129,6 +141,7 @@ type RelaySession = {
   connId: string;
   context: GatewayRequestContext;
   bridge: RealtimeVoiceBridgeSession;
+  outputMedia: RealtimeVoiceOutputMediaSession;
   talk: TalkSessionController;
   sessionKey?: string;
   expiresAtMs: number;
@@ -154,6 +167,7 @@ type RelaySession = {
   toolResultEpoch: number;
   forcedConsults: RealtimeVoiceForcedConsultCoordinator;
   transcript: RealtimeVoiceTranscriptEntry[];
+  talkback?: RealtimeVoiceAgentTalkbackQueue;
 };
 
 type CreateTalkRealtimeRelaySessionParams = {
@@ -168,6 +182,7 @@ type CreateTalkRealtimeRelaySessionParams = {
   sessionKey?: string;
   voice?: string;
   language?: string;
+  manageAgentConsult?: boolean;
   forceAgentConsultOnFinalTranscript?: boolean;
 };
 
@@ -182,6 +197,14 @@ type TalkRealtimeRelaySessionResult = {
 };
 
 const relaySessions = new Map<string, RelaySession>();
+let gatewayAgentConsultRuntimePromise:
+  | Promise<typeof import("./talk-managed-agent-consult.runtime.js")>
+  | undefined;
+
+function resolveGatewayAgentConsultRuntime() {
+  gatewayAgentConsultRuntimePromise ??= import("./talk-managed-agent-consult.runtime.js");
+  return gatewayAgentConsultRuntimePromise;
+}
 
 function isWorkingToolResult(result: unknown): boolean {
   return (
@@ -532,12 +555,14 @@ function submitRelayAgentControlProviderResults(
 }
 
 function closeRelaySession(session: RelaySession, reason: "completed" | "error"): void {
+  session.talkback?.close();
   session.forcedConsults.clear();
   relaySessions.delete(session.id);
   forgetUnifiedTalkSession(session.id);
   clearTimeout(session.cleanupTimer);
   abortRelayAgentRuns(session, reason === "error" ? "relay-error" : "relay-closed");
   session.bridge.close();
+  session.outputMedia.end(reason);
   broadcastToOwner(session.context, session.connId, {
     relaySessionId: session.id,
     type: "close",
@@ -583,6 +608,10 @@ export function createTalkRealtimeRelaySession(
   params: CreateTalkRealtimeRelaySessionParams,
 ): TalkRealtimeRelaySessionResult {
   enforceRelaySessionLimits(params.connId);
+  const manageAgentConsult = params.manageAgentConsult === true;
+  if (manageAgentConsult && !params.sessionKey?.trim()) {
+    throw new Error("Gateway-owned realtime agent consult requires a session key");
+  }
   const forceAgentConsultOnFinalTranscript = params.forceAgentConsultOnFinalTranscript === true;
   const relaySessionId = randomUUID();
   const expiresAtMs = resolveExpiresAtMsFromDurationMs(RELAY_SESSION_TTL_MS);
@@ -599,6 +628,10 @@ export function createTalkRealtimeRelaySession(
     },
     { onEvent: recordTalkObservabilityEvent },
   );
+  const outputMedia = createRealtimeVoiceOutputMediaSession({
+    sessionId: relaySessionId,
+    ...(params.sessionKey?.trim() ? { sessionKey: params.sessionKey.trim() } : {}),
+  });
   const emit = (event: TalkRealtimeRelayEventPayload, talkEvent?: TalkEventInput) =>
     broadcastToOwner(
       params.context,
@@ -614,7 +647,8 @@ export function createTalkRealtimeRelaySession(
   let ready = false;
   let failureEmitted = false;
   const relayRef: { current?: RelaySession } = {};
-  const bridge = createRealtimeVoiceBridgeSession({
+  let bridge: RealtimeVoiceBridgeSession;
+  const bridgeParams: RealtimeVoiceBridgeSessionParams = {
     provider: params.provider,
     cfg: params.cfg,
     providerConfig: params.providerConfig,
@@ -622,7 +656,7 @@ export function createTalkRealtimeRelaySession(
     instructions: params.instructions,
     language: params.language,
     autoRespondToAudio: !forceAgentConsultOnFinalTranscript,
-    interruptResponseOnInputAudio: !forceAgentConsultOnFinalTranscript,
+    interruptResponseOnInputAudio: true,
     tools: params.tools,
     markStrategy: "transport",
     audioSink: {
@@ -643,6 +677,7 @@ export function createTalkRealtimeRelaySession(
             payload: { byteLength: audio.length },
           },
         );
+        outputMedia.sendAudio(audio);
       },
       clearAudio: (reason) => {
         const turnId = relayRef.current ? ensureRelayTurn(relayRef.current) : undefined;
@@ -655,6 +690,8 @@ export function createTalkRealtimeRelaySession(
             final: true,
           },
         );
+        outputMedia.clear(reason ?? "cancel");
+        outputMedia.setState("listening");
       },
       sendMark: (markName) => {
         const turnId = relayRef.current ? ensureRelayTurn(relayRef.current) : undefined;
@@ -673,6 +710,15 @@ export function createTalkRealtimeRelaySession(
       if (event.direction !== "server") {
         return;
       }
+      if (event.type === "input_audio_buffer.speech_started") {
+        outputMedia.setState("listening");
+      } else if (
+        event.type === "input_audio_buffer.speech_stopped" ||
+        event.type === "input_audio_buffer.committed" ||
+        event.type === "response.created"
+      ) {
+        outputMedia.setState("thinking");
+      }
       if (
         event.type === "conversation.output_audio.delta" ||
         event.type === "response.audio.delta" ||
@@ -689,6 +735,7 @@ export function createTalkRealtimeRelaySession(
         event.type === "response.done" ||
         event.type === "response.cancelled"
       ) {
+        outputMedia.setState("listening");
         emit({
           relaySessionId,
           type: "audioDone",
@@ -761,13 +808,31 @@ export function createTalkRealtimeRelaySession(
             });
           return;
         }
-        if (forceAgentConsultOnFinalTranscript) {
+        if (manageAgentConsult && forceAgentConsultOnFinalTranscript) {
+          // Provider callbacks can retain the released HTTP admission that created the relay.
+          // Queue managed agent work from a clean async root so Gateway admits it normally.
+          runOutsideGatewayRootWorkAdmission(() => relay?.talkback?.enqueue(question, relay.id));
+        } else if (forceAgentConsultOnFinalTranscript) {
           scheduleForcedAgentConsult(relay, question);
         }
       }
     },
     onToolCall: (toolCall) => {
       const relay = relayRef.current;
+      if (relay && manageAgentConsult && toolCall.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
+        const parsed = parseRealtimeVoiceAgentConsultArgs(toolCall.args);
+        runOutsideGatewayRootWorkAdmission(() => {
+          relay.talkback?.enqueue(parsed.question, {
+            callId: toolCall.callId,
+            args: toolCall.args,
+          });
+        });
+        return submitRealtimeAgentConsultWorkingResponse(
+          relay,
+          toolCall.callId,
+          ensureRelayTurn(relay),
+        );
+      }
       let shouldSubmitWorkingResult = false;
       if (relay && toolCall.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
         const forcedConsult = relay.forcedConsults.recordNativeConsult(
@@ -820,6 +885,7 @@ export function createTalkRealtimeRelaySession(
     onReady: () => {
       ready = true;
       emit({ relaySessionId, type: "ready" }, { type: "session.ready", payload: null });
+      outputMedia.setState("listening");
     },
     onError: (error) => {
       const issue = realtimeRelayIssue({
@@ -834,6 +900,10 @@ export function createTalkRealtimeRelaySession(
         payload: issue,
         final: true,
       });
+      // Provider stream errors can be recoverable: OpenAI may continue sending audio on the
+      // same ready session. Keep observers neutral until either more audio arrives or onClose
+      // publishes the terminal error lifecycle.
+      outputMedia.setState(ready ? "listening" : "error");
     },
     onClose: (reason) => {
       const active = relaySessions.get(relaySessionId);
@@ -841,10 +911,12 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       active.forcedConsults.clear();
+      active.talkback?.close();
       relaySessions.delete(relaySessionId);
       forgetUnifiedTalkSession(relaySessionId);
       clearTimeout(active.cleanupTimer);
       abortRelayAgentRuns(active, "relay-closed");
+      active.outputMedia.end(reason);
       if (!ready && !failureEmitted) {
         const issue = realtimeRelayIssue({
           message: "Realtime provider closed before the session became ready.",
@@ -863,12 +935,19 @@ export function createTalkRealtimeRelaySession(
         { type: "session.closed", payload: { reason }, final: true },
       );
     },
-  });
+  };
+  try {
+    bridge = createRealtimeVoiceBridgeSession(bridgeParams);
+  } catch (error) {
+    outputMedia.end("error");
+    throw error;
+  }
   const relay: RelaySession = {
     id: relaySessionId,
     connId: params.connId,
     context: params.context,
     bridge,
+    outputMedia,
     talk,
     sessionKey: params.sessionKey?.trim() || undefined,
     expiresAtMs,
@@ -891,6 +970,70 @@ export function createTalkRealtimeRelaySession(
     forcedConsults: createRealtimeVoiceForcedConsultCoordinator(),
     transcript: [],
   };
+  if (manageAgentConsult) {
+    const requesterSessionKey = params.sessionKey?.trim() ?? "";
+    const agentId = parseAgentSessionKey(requesterSessionKey)?.agentId ?? "main";
+    const consultSessionKey = `agent:${agentId}:subagent:talk:${relaySessionId}`;
+    relay.talkback = createRealtimeVoiceAgentTalkbackQueue({
+      debounceMs: 120,
+      isStopped: () => relaySessions.get(relaySessionId) !== relay,
+      logger: params.context.logGateway,
+      logPrefix: `[talk:${relaySessionId}] gateway agent`,
+      responseStyle: "Brief, natural spoken answer for a live voice conversation.",
+      fallbackText: "I hit an error while checking that. Please try again.",
+      consult: async ({ question, responseStyle, metadata }) => {
+        const runtime = await resolveGatewayAgentConsultRuntime();
+        const toolArgs =
+          metadata && typeof metadata === "object" && "args" in metadata
+            ? (metadata as { args: unknown }).args
+            : { question, responseStyle };
+        return await runtime.consultTalkManagedAgent({
+          cfg: params.cfg ?? params.context.getRuntimeConfig(),
+          logger: params.context.logGateway,
+          agentId,
+          sessionKey: consultSessionKey,
+          spawnedBy: requesterSessionKey,
+          contextMode: "fork",
+          messageProvider: "talk",
+          lane: "talk",
+          runIdPrefix: `talk:${relaySessionId}`,
+          args: toolArgs,
+          transcript: relay.transcript,
+          surface: "OpenClaw realtime Talk",
+          userLabel: "person",
+          assistantLabel: "voice assistant",
+          questionSourceLabel: "live microphone",
+          extraSystemPrompt:
+            "You are the configured OpenClaw agent receiving a request from the local avatar voice surface. Use the OpenClaw workspace and available tools when appropriate, complete the requested work, and return a concise result suitable for speech.",
+        });
+      },
+      deliver: (text, metadata) => {
+        if (relaySessions.get(relaySessionId) !== relay) {
+          return;
+        }
+        const callId =
+          metadata && typeof metadata === "object" && "callId" in metadata
+            ? (metadata as { callId?: unknown }).callId
+            : undefined;
+        if (typeof callId === "string" && callId.trim()) {
+          void Promise.resolve(
+            submitTalkRealtimeRelayToolResult({
+              relaySessionId,
+              connId: params.connId,
+              callId,
+              result: { text },
+            }),
+          ).catch((error: unknown) => {
+            params.context.logGateway.warn(
+              `[talk:${relaySessionId}] managed consult result failed: ${formatErrorMessage(error)}`,
+            );
+          });
+        } else {
+          relay.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text));
+        }
+      },
+    });
+  }
   relayRef.current = relay;
   relay.cleanupTimer.unref?.();
   relaySessions.set(relaySessionId, relay);
@@ -1432,7 +1575,14 @@ export function cancelTalkRealtimeRelayTurn(params: {
       }
     }
   }
+  // handleBargeIn reports any provider-owned clear synchronously (see RealtimeVoiceBridge).
+  // Fall back only when it did not, matching the shared realtime-session harness contract.
+  const outputGeneration = session.outputMedia.generation;
   session.bridge.handleBargeIn({ audioPlaybackActive: true });
+  if (session.outputMedia.generation === outputGeneration) {
+    session.outputMedia.clear(reason === "barge-in" ? "barge-in" : "cancel");
+  }
+  session.outputMedia.setState("listening");
   abortRelayAgentRuns(session, reason);
   const cancelled = session.talk.cancelTurn({
     turnId,

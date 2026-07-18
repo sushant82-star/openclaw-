@@ -616,6 +616,7 @@ describe("validateTalkSession", () => {
       validateTalkSessionCreateParams({
         sessionKey: "agent:main:main",
         spawnedBy: "agent:main:parent",
+        agentConsultOwner: "gateway",
         provider: "openai",
         model: "gpt-realtime-2",
         voice: "alloy",

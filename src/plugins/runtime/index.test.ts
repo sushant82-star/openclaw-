@@ -10,6 +10,7 @@ import { onAgentEvent } from "../../infra/agent-events.js";
 import { requestHeartbeat, setHeartbeatWakeHandler } from "../../infra/heartbeat-wake.js";
 import * as execModule from "../../process/exec.js";
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
+import { subscribeRealtimeVoiceOutputMedia } from "../../talk/output-media.js";
 import { VERSION } from "../../version.js";
 
 const runtimeModelAuthMocks = vi.hoisted(() => ({
@@ -162,6 +163,12 @@ describe("plugin runtime command execution", () => {
       readValue: (runtime: ReturnType<typeof createPluginRuntime>) =>
         runtime.events.onSessionTranscriptUpdate,
       expected: onSessionTranscriptUpdate,
+    },
+    {
+      name: "exposes runtime.talk.subscribeOutputMedia",
+      readValue: (runtime: ReturnType<typeof createPluginRuntime>) =>
+        runtime.talk.subscribeOutputMedia,
+      expected: subscribeRealtimeVoiceOutputMedia,
     },
     {
       name: "exposes runtime.system.requestHeartbeat",

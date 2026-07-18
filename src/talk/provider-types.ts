@@ -196,6 +196,7 @@ export type RealtimeVoiceBridge = {
   setMediaTimestamp(ts: number): void;
   sendUserMessage?(text: string): void;
   triggerGreeting?(instructions?: string): void;
+  /** Report any resulting playback clear through onClearAudio before returning. */
   handleBargeIn?(options?: RealtimeVoiceBargeInOptions): void;
   /**
    * Returns void when submission completes synchronously, or a Promise that resolves at the

@@ -447,6 +447,9 @@ export function createPluginRuntimeMock(overrides: DeepPartial<PluginRuntime> = 
   };
   const base: PluginRuntime = {
     version: "1.0.0-test",
+    talk: {
+      subscribeOutputMedia: vi.fn(() => () => {}),
+    },
     gateway: {
       isAvailable: vi.fn(async () => false),
       request: vi.fn(),

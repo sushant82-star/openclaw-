@@ -102,6 +102,10 @@ export type RuntimeGatewayRequestOptions = {
 
 /** Trusted in-process runtime surface injected into native plugins. */
 export type PluginRuntime = PluginRuntimeCore & {
+  talk: {
+    /** Observe exact PCM from existing Gateway-owned realtime Talk sessions. */
+    subscribeOutputMedia: typeof import("../../talk/output-media.js").subscribeRealtimeVoiceOutputMedia;
+  };
   gateway: {
     /** Whether this process owns an active Gateway request context. */
     isAvailable: () => Promise<boolean>;

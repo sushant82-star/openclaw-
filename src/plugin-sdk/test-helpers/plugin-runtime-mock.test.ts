@@ -5,6 +5,14 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime
 import { describe, expect, it, vi } from "vitest";
 
 describe("createPluginRuntimeMock", () => {
+  it("exposes the realtime Talk output-media subscriber", () => {
+    const runtime = createPluginRuntimeMock();
+    const unsubscribe = runtime.talk.subscribeOutputMedia({ onEvent: vi.fn() });
+
+    expect(vi.isMockFunction(runtime.talk.subscribeOutputMedia)).toBe(true);
+    expect(typeof unsubscribe).toBe("function");
+  });
+
   it("clones the initializer callback input and applies its final extension patch", async () => {
     const runtime = createPluginRuntimeMock();
     const pluginExtensions = { codex: { marker: "original" } };

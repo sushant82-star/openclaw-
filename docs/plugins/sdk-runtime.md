@@ -677,6 +677,60 @@ two-party event loops that do not go through the shared inbound reply runner.
     ```
 
   </Accordion>
+  <Accordion title="api.runtime.talk">
+    Provider-neutral attachment to exact output PCM from existing Gateway-owned
+    realtime Talk sessions. This observes the active session; it does not create
+    another provider connection and exposes no provider credential.
+
+    ```typescript
+    const unsubscribe = api.runtime.talk.subscribeOutputMedia({
+      // Both filters are optional.
+      sessionKey: "agent:main:main",
+      onEvent(event) {
+        if (event.type === "audio") {
+          // event.pcm is exact PCM16 little-endian, 24 kHz, mono output.
+          renderer.pushAudio(event.generation, event.sequence, event.ptsMs, event.pcm);
+        } else if (event.type === "clear") {
+          renderer.clear(event.generation, event.reason);
+        }
+      },
+    });
+
+    // Release the process-local attachment when the plugin stops.
+    unsubscribe();
+    ```
+
+    Events are ordered per subscriber as `session.start`, state changes, exact
+    `audio` chunks, generation-changing `clear`, and `session.end`. `sequence`
+    starts at zero within each generation. `ptsMs` is derived from the accepted
+    PCM byte count, not callback arrival time. A subscriber registered after a
+    session starts receives a current `session.start` and `state` snapshot before
+    later media.
+
+    Fanout is asynchronous and bounded: one slow or failing subscriber cannot
+    block provider callbacks, browser audio delivery, or sibling subscribers.
+    Each subscriber queues at most 256 events and 1 MiB of PCM; new audio is
+    dropped while either limit is saturated, while control events evict queued
+    audio first. A subscriber stalled through a full queue of control-only events
+    is detached. OpenClaw copies PCM at the subscriber boundary and never logs or
+    persists it through this surface. Plugins must also avoid logging or retaining
+    PCM unless their own explicit user-facing contract permits that behavior.
+
+    `generation` increments on clear, replacement, and end boundaries. Queued
+    audio and state from older generations are rejected before callback delivery.
+    Consumers must reject older generations too when they schedule work outside
+    the callback.
+
+    This first surface covers `gateway-relay`, where the Gateway owns decoded
+    provider PCM. Direct WebRTC is different: its decoded remote `MediaStream`
+    exists only inside the Control UI browser. The Control UI currently has no
+    plugin registration/extension seam that can attach a renderer-neutral media
+    consumer to `RealtimeTalkSession` or its remote track. Until such a browser
+    extension host exists, plugins must not mint another client secret or start a
+    second provider session to obtain direct-WebRTC audio; select `gateway-relay`
+    when a Gateway plugin needs the output-media attachment.
+
+  </Accordion>
   <Accordion title="api.runtime.logging">
     Logging.
 
