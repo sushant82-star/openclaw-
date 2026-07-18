@@ -163,10 +163,12 @@ describe("OpenAI completions tool-call id UTF-16 loopback wire proof", () => {
     expect(requestMethod).toBe("POST");
     expect(requestPath).toContain("/chat/completions");
     expect(stopReason).toBe("stop");
-    expect(capturedToolCallId).toBeDefined();
-    expect(capturedToolCallId!.length).toBeLessThanOrEqual(40);
-    expect(/[\uD800-\uDBFF]$/.test(capturedToolCallId!)).toBe(false);
-    expect(capturedToolCallId!.startsWith(prefix)).toBe(true);
+    if (capturedToolCallId == null) {
+      throw new Error("expected tool_call_id on loopback request");
+    }
+    expect(capturedToolCallId.length).toBeLessThanOrEqual(40);
+    expect(/[\uD800-\uDBFF]$/.test(capturedToolCallId)).toBe(false);
+    expect(capturedToolCallId.startsWith(prefix)).toBe(true);
     expect(/[\uD800-\uDBFF]$/.test(rawSlice)).toBe(true);
     expect(capturedToolCallId).not.toBe(rawSlice);
   });
