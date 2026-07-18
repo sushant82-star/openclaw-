@@ -2039,6 +2039,33 @@ describe("handleChatGatewayEvent", () => {
     expectTextChatMessage(state.chatMessages[1], "assistant", "After tool.");
   });
 
+  it("keeps post-tool assistant content without materializing a projected error tail", () => {
+    const state = createState({
+      sessionKey: "main",
+      chatRunId: "run-1",
+      chatStream: "Useful answer. Error: provider unavail",
+      chatStreamStartedAt: 100,
+    }) as ChatState & { chatStreamSegments: Array<{ text: string; ts: number }> };
+    state.chatStreamSegments = [{ text: "Useful answer.", ts: 90 }];
+
+    expect(
+      handleChatGatewayEvent(state, {
+        runId: "run-1",
+        sessionKey: "main",
+        state: "error",
+        errorMessage: "provider unavailable",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Error: provider unavailable" }],
+          timestamp: 101,
+        },
+      }),
+    ).toBe("error");
+    expect(state.chatMessages).toHaveLength(1);
+    expectTextChatMessage(state.chatMessages[0], "assistant", "Useful answer.");
+    expect(state.chatRunError).toEqual({ summary: "Error: provider unavailable" });
+  });
+
   it("does not append legacy assistant-shaped error projections", () => {
     const state = createState({
       sessionKey: "main",

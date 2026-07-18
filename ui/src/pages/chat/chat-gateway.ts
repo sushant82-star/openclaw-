@@ -5,7 +5,6 @@ import { parseChatSideResult, type ChatSideResult } from "../../lib/chat/side-re
 import { isUiGlobalSessionKey, resolveUiDefaultAgentId } from "../../lib/sessions/session-key.ts";
 import { normalizeLowercaseStringOrEmpty } from "../../lib/string-coerce.ts";
 import {
-  assembledVisibleChatStreamText,
   chatScopedEventSessionMatches,
   isHiddenAssistantStreamText,
   isSilentReplyStream,
@@ -22,6 +21,7 @@ import {
   clearToolStreamSegments,
   hasVisibleStreamParts,
   visibleAssistantStreamTextParts,
+  visibleCurrentAssistantStreamTail,
 } from "./stream-reconciliation.ts";
 import {
   authoritativeHistoryAppliedForRun,
@@ -179,12 +179,32 @@ function errorPayloadMessageProjectsVisibleStream(
   if (!message || shouldHideAssistantChatMessage(message)) {
     return false;
   }
-  const streamedText = assembledVisibleChatStreamText(state)?.replace(/\s+/gu, " ").trim();
   const messageText = extractText(message)?.replace(/\s+/gu, " ").trim();
+  if (!messageText) {
+    return false;
+  }
+  const streamParts = visibleAssistantStreamTextParts(state, isHiddenAssistantStreamText)
+    .map((part) => part.replace(/\s+/gu, " ").trim())
+    .filter(Boolean);
+  return streamParts.some((part) => messageText.startsWith(part) || part.startsWith(messageText));
+}
+
+function errorPayloadMessageProjectsCurrentStreamTail(
+  state: ChatState,
+  payload: ChatEventPayload,
+): boolean {
+  const message = normalizeFinalAssistantMessage(payload.message);
+  if (!message || shouldHideAssistantChatMessage(message)) {
+    return false;
+  }
+  const messageText = extractText(message)?.replace(/\s+/gu, " ").trim();
+  const currentTail = visibleCurrentAssistantStreamTail(state, isHiddenAssistantStreamText)
+    ?.replace(/\s+/gu, " ")
+    .trim();
   return Boolean(
-    streamedText &&
     messageText &&
-    (messageText.startsWith(streamedText) || streamedText.startsWith(messageText)),
+    currentTail &&
+    (messageText.startsWith(currentTail) || currentTail.startsWith(messageText)),
   );
 }
 
@@ -380,6 +400,8 @@ function handleChatEvent(state: ChatState, payload?: ChatEventPayload) {
       hadActiveRunBeforeEvent && errorPayloadMessageProjectsVisibleStream(state, payload);
     const errorProjectionProjectsStream =
       payloadMessageProjectsStream && payloadMessageIsProjection;
+    const errorProjectionProjectsCurrentTail =
+      errorProjectionProjectsStream && errorPayloadMessageProjectsCurrentStreamTail(state, payload);
     if (extendedAssistantMessage) {
       // A terminal payload may complete genuine prose that only partially
       // streamed. Preserve that fuller answer before presenting the run error.
@@ -387,8 +409,16 @@ function handleChatEvent(state: ChatState, payload?: ChatEventPayload) {
         state.chatMessages,
         extendedAssistantMessage,
       );
-    } else if (hadActiveRunBeforeEvent && !errorProjectionProjectsStream) {
-      state.chatMessages = materializeVisibleAssistantStreamMessages(state.chatMessages, state);
+    } else if (hadActiveRunBeforeEvent) {
+      if (errorProjectionProjectsCurrentTail) {
+        // The current tail is the projected failure, but earlier tool-split
+        // assistant content remains genuine transcript output.
+        state.chatMessages = materializeVisibleAssistantStreamMessages(state.chatMessages, state, {
+          includeCurrent: false,
+        });
+      } else if (!errorProjectionProjectsStream) {
+        state.chatMessages = materializeVisibleAssistantStreamMessages(state.chatMessages, state);
+      }
     }
     reconcileTerminalRun("interrupted", "failed");
     setChatRunError(
