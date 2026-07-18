@@ -1,11 +1,17 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import type { OnboardOptions } from "../../commands/onboard-types.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
-import { wizardHandlers } from "./wizard.js";
+import { type SetupWizardRunner, wizardHandlers } from "./wizard.js";
 
 type WizardFlow = "setup" | "channels";
+
+type ProjectedOptions = Pick<
+  OnboardOptions,
+  "installDaemon" | "skipUi" | "suppressGatewayTokenOutput"
+>;
 
 type WizardResult = {
   sessionId: string;
@@ -84,4 +90,48 @@ describe("wizard gateway runtime", () => {
       expect(result.error).toContain("exit 1");
     },
   );
+});
+
+describe("wizard setup ownership", () => {
+  it.each([
+    { label: "false", params: { installDaemon: false }, expected: false },
+    { label: "true", params: { installDaemon: true }, expected: true },
+    { label: "omitted", params: {}, expected: undefined },
+  ])("projects installDaemon when $label", async ({ params, expected }) => {
+    let receivedOptions: ProjectedOptions | undefined;
+    const tracker = createWizardSessionTracker();
+    const wizardRunner: SetupWizardRunner = async (opts, _runtime, prompter) => {
+      receivedOptions = {
+        installDaemon: opts.installDaemon,
+        skipUi: opts.skipUi,
+        suppressGatewayTokenOutput: opts.suppressGatewayTokenOutput,
+      };
+      await prompter.note("ready");
+    };
+    const context = {
+      ...tracker,
+      wizardRunner,
+    };
+    const respond = vi.fn();
+
+    await expectDefined(
+      wizardHandlers["wizard.start"],
+      "wizard.start test invariant",
+    )({
+      params: { mode: "local", ...params },
+      respond,
+      context,
+    } as never);
+
+    expect(receivedOptions).toEqual({
+      installDaemon: expected,
+      skipUi: true,
+      suppressGatewayTokenOutput: true,
+    });
+    expect(responsePayload(respond)).toMatchObject({ done: false, status: "running" });
+
+    for (const session of tracker.wizardSessions.values()) {
+      session.cancel();
+    }
+  });
 });
