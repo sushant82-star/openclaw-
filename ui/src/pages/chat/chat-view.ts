@@ -71,6 +71,26 @@ function isFileDrag(dataTransfer: DataTransfer | null): boolean {
   return Array.from(dataTransfer?.types ?? []).includes("Files");
 }
 
+function renderRunErrorSummary(summary: string): Array<string | TemplateResult> {
+  const parts: Array<string | TemplateResult> = [];
+  const inlineCodePattern = /`([^`\n]+)`/g;
+  let lastIndex = 0;
+
+  for (const match of summary.matchAll(inlineCodePattern)) {
+    const matchIndex = match.index;
+    if (matchIndex > lastIndex) {
+      parts.push(summary.slice(lastIndex, matchIndex));
+    }
+    parts.push(html`<code>${match[1]}</code>`);
+    lastIndex = matchIndex + match[0].length;
+  }
+
+  if (lastIndex < summary.length) {
+    parts.push(summary.slice(lastIndex));
+  }
+  return parts;
+}
+
 export type ChatProps = {
   transcript: ChatTranscriptController;
   paneId: string;
@@ -562,7 +582,9 @@ export function renderChat(props: ChatProps) {
                         <span class="chat-run-error__icon" aria-hidden="true"
                           >${icons.circleAlert}</span
                         >
-                        <span class="chat-run-error__content">${props.runError.summary}</span>
+                        <span class="chat-run-error__content"
+                          >${renderRunErrorSummary(props.runError.summary)}</span
+                        >
                       </div>
                       <details class="chat-run-error__details">
                         <summary>

@@ -1100,7 +1100,6 @@ openclaw-chat-page {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding-right: 88px;
 }
 
 .chat-run-error__icon {
@@ -1127,6 +1126,19 @@ openclaw-chat-page {
   overflow-wrap: anywhere;
 }
 
+.chat-run-error__content code {
+  padding: 0.08em 0.3em;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--secondary) 72%, transparent);
+  font-family: var(--mono);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+:root[data-theme-mode="light"] .chat-run-error__content code {
+  background: color-mix(in srgb, var(--bg-muted) 72%, transparent);
+}
+
 .chat-run-error__details {
   box-sizing: border-box;
   width: 100%;
@@ -1134,14 +1146,12 @@ openclaw-chat-page {
 }
 
 .chat-run-error__details summary {
-  position: absolute;
-  top: 12px;
-  right: 14px;
   display: flex;
   align-items: center;
   width: max-content;
   max-width: 100%;
   min-height: 18px;
+  margin-top: 4px;
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
   cursor: pointer;
@@ -1160,7 +1170,7 @@ openclaw-chat-page {
 
 .chat-run-error__details pre {
   max-height: 18rem;
-  margin: 12px 0 2px;
+  margin: 8px 0 2px;
   padding: 0;
   overflow: auto;
   color: var(--muted);

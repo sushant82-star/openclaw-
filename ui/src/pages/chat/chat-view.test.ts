@@ -722,7 +722,8 @@ describe("chat conversation width", () => {
   });
 
   it("renders chat errors as a neutral alert immediately above the composer", () => {
-    const errorText = "Model login expired for OpenAI. Sign in again, then retry.";
+    const errorText =
+      "Model login expired for OpenAI. Send `/login codex` to reconnect, then retry.";
     const container = renderChatView({
       runError: { summary: errorText },
     });
@@ -731,7 +732,10 @@ describe("chat conversation width", () => {
     const summary = requireElement(details, "summary", "chat error details summary");
 
     expect(alert.getAttribute("role")).toBe("alert");
-    expect(alert.textContent).toContain(errorText);
+    expect(alert.textContent).toContain(
+      "Model login expired for OpenAI. Send /login codex to reconnect, then retry.",
+    );
+    expect(alert.querySelector(".chat-run-error__content code")?.textContent).toBe("/login codex");
     expect(details.hasAttribute("open")).toBe(false);
     expect(summary.querySelector(".chat-run-error__details-show")?.textContent?.trim()).toBe(
       "Show details",
