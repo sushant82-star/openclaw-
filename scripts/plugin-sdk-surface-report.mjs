@@ -269,7 +269,8 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +1: centralized remember-across-conversations effective-default resolver.
       // +4: gateway-backed harness question runner, claim/cancel helpers, and caller type.
       // Harvest: internal question runtime exports -2.
-      8157,
+      // +4: llama.cpp GBNF tool-schema cleaner, violation finder, and family hooks.
+      8161,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -309,7 +310,8 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +1: centralized remember-across-conversations effective-default resolver.
       // +3: gateway-backed harness question runner and claim/cancel helpers.
       // Harvest: internal question runtime callable -1.
-      4539,
+      // +4: llama.cpp GBNF cleaner, violation finder, and normalize/inspect family hooks.
+      4543,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
