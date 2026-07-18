@@ -121,11 +121,6 @@ export type * from "./provider-replay.types.js";
 export type * from "./provider-runtime.types.js";
 export type * from "./provider-transport.types.js";
 
-export type {
-  AISafetyEventEmitResult,
-  AISafetyEventInput,
-  AISafetyEventType,
-} from "./safety-event-emission.js";
 // Explicit named rows mirror the type-star re-exports above for names the
 // plugin-entry SDK facade consumes; the .d.ts bundler cannot resolve names
 // through `export type *` and fails the build without them.
