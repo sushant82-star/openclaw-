@@ -54,6 +54,7 @@ function createBehaviorHarness() {
     fakeAdbPath,
     `#!/usr/bin/env node
 const fs = require("node:fs");
+const path = require("node:path");
 const args = process.argv.slice(2);
 const statePath = process.env.FAKE_ADB_STATE;
 const logPath = process.env.FAKE_ADB_LOG;
@@ -85,7 +86,11 @@ else if (starts("shell", "wm", "size") && command.length === 3) process.stdout.w
 else if (starts("shell", "wm", "density") && command.length === 3) process.stdout.write("Physical density: 320\\n");
 else if (starts("shell", "uiautomator", "dump")) process.stdout.write("");
 else if (starts("exec-out", "cat", "/data/local/tmp/openclaw-screenshot-ui.xml")) process.stdout.write("<hierarchy><node text=\\\"Overview Ready when you are Ready to talk OpenClaw mobile Wake listener Connection between this phone and OpenClaw. CHAT Dictate AGENTS SESSIONS CONTROLS\\\" /></hierarchy>\\n");
-else if (starts("exec-out", "screencap", "-p")) process.stdout.write("fake-png");
+else if (starts("emu", "screenrecord", "screenshot")) {
+  fs.mkdirSync(command[3], { recursive: true });
+  fs.writeFileSync(path.join(command[3], "Screenshot_fake.png"), "fake-png");
+  process.stdout.write("OK\\n");
+}
 else if (starts("shell", "am", "start")) process.stdout.write("Status: ok\\n");
 else if (starts("logcat", "-d")) process.stdout.write("fake logcat\\n");
 `,
@@ -300,8 +305,11 @@ describe("android screenshots script", () => {
       ),
     ).toBe(true);
     expect(starts.every((call) => !call.includes("openclaw.screenshotMode"))).toBe(true);
-    const captures = adbCalls.filter((call) => call.includes("screencap"));
+    const captures = adbCalls.filter(
+      (call) => call.includes("screenrecord") && call.includes("screenshot"),
+    );
     expect(captures).toHaveLength(10);
+    expect(adbCalls.some((call) => call.includes("screencap"))).toBe(false);
     const uiDumpCalls = adbCalls.filter(
       (call) => call.includes("shell") && call.includes("uiautomator") && call.includes("dump"),
     );

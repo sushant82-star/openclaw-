@@ -704,13 +704,35 @@ capture_stable_wear_frame() {
   local candidate_path="${output_path%.png}.candidate.png"
   local attempt
 
-  # SwiftShader can expose a partially composited Wear buffer for one frame.
-  # Require two identical frames so a transient buffer cannot become store art.
+  capture_emulator_frame() {
+    local frame_path="$1"
+    local capture_dir="${frame_path%.png}.emulator-capture"
+    local captured_paths
+
+    rm -rf "$capture_dir"
+    mkdir -p "$capture_dir"
+    if ! "$adb" -s "$serial" emu screenrecord screenshot "$capture_dir" >/dev/null; then
+      rm -rf "$capture_dir"
+      echo "Android Emulator screenshot capture failed for ${serial}." >&2
+      return 1
+    fi
+    captured_paths=("$capture_dir"/*.png)
+    if [[ "${#captured_paths[@]}" -ne 1 || ! -f "${captured_paths[0]}" ]]; then
+      rm -rf "$capture_dir"
+      echo "Android Emulator screenshot capture did not produce exactly one PNG." >&2
+      return 1
+    fi
+    mv "${captured_paths[0]}" "$frame_path"
+    rm -rf "$capture_dir"
+  }
+
+  # The emulator screenshot API captures its fully composed host display. Keep
+  # the identical-frame check so an in-progress Compose frame cannot become art.
   rm -f "$output_path" "$previous_path" "$candidate_path"
-  "$adb" -s "$serial" exec-out screencap -p >"$previous_path"
+  capture_emulator_frame "$previous_path"
   for ((attempt = 1; attempt <= 8; attempt += 1)); do
     sleep 0.25
-    "$adb" -s "$serial" exec-out screencap -p >"$candidate_path"
+    capture_emulator_frame "$candidate_path"
     if cmp -s "$previous_path" "$candidate_path"; then
       mv "$candidate_path" "$output_path"
       rm -f "$previous_path"
