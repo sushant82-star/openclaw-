@@ -1895,7 +1895,7 @@ CREATE TABLE IF NOT EXISTS fleet_cells (
   host_port INTEGER NOT NULL,
   container_name TEXT NOT NULL,
   data_dir TEXT NOT NULL
- ) STRICT;
+) STRICT;
 
 -- Durable, metadata-only AI safety/quality history. Raw prompts, responses,
 -- tool payloads, and memory content are deliberately excluded.
@@ -1909,7 +1909,7 @@ CREATE TABLE IF NOT EXISTS ai_safety_events (
   message TEXT NOT NULL,
   meta_json TEXT NOT NULL DEFAULT '{}',
   recorded_at_ms INTEGER NOT NULL CHECK (recorded_at_ms >= 0)
-);
+) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_ai_safety_events_recorded
   ON ai_safety_events(recorded_at_ms, sequence);
