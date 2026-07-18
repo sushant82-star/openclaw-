@@ -102,7 +102,7 @@ import {
 } from "./cli.runtime.js";
 import { QaSuiteInfraError } from "./errors.js";
 import { QA_EVIDENCE_FILENAME } from "./evidence-summary.js";
-import { runQaTelegramCommand } from "./live-transports/telegram/cli.runtime.js";
+import { parseSutId, runQaTelegramCommand } from "./live-transports/telegram/cli.runtime.js";
 import { defaultQaModelForMode as defaultQaProviderModelForMode } from "./model-selection.js";
 import type { QaProviderModeInput } from "./run-config.js";
 
@@ -1147,6 +1147,149 @@ describe("qa cli runtime", () => {
 
     expect(runQaFlowSuiteFromRuntime).not.toHaveBeenCalled();
   });
+
+  describe("telegram SUT strict id parsing", () => {
+    const key = "OPENCLAW_QA_TELEGRAM_SUT_UID";
+
+    it("rejects hex value 0x3e9", () => {
+      expect(() => parseSutId({ [key]: "0x3e9" }, key)).toThrow(
+        "OPENCLAW_QA_TELEGRAM_SUT_UID must be a positive integer.",
+      );
+    });
+
+    it("rejects exponent value 1e3", () => {
+      expect(() => parseSutId({ [key]: "1e3" }, key)).toThrow();
+    });
+
+    it("rejects fraction value 1001.5", () => {
+      expect(() => parseSutId({ [key]: "1001.5" }, key)).toThrow();
+    });
+
+    it("rejects empty string", () => {
+      expect(() => parseSutId({ [key]: "" }, key)).toThrow();
+    });
+
+    it("rejects whitespace-only string", () => {
+      expect(() => parseSutId({ [key]: "  " }, key)).toThrow();
+    });
+
+    it("rejects zero", () => {
+      expect(() => parseSutId({ [key]: "0" }, key)).toThrow();
+    });
+
+    it("rejects negative value", () => {
+      expect(() => parseSutId({ [key]: "-1" }, key)).toThrow();
+    });
+
+    it("rejects missing env key", () => {
+      expect(() => parseSutId({}, key)).toThrow();
+    });
+
+    it("accepts decimal string 1001", () => {
+      expect(parseSutId({ [key]: "1001" }, key)).toBe(1001);
+    });
+
+    it("accepts decimal string 1", () => {
+      expect(parseSutId({ [key]: "1" }, key)).toBe(1);
+    });
+
+    it("accepts decimal string with whitespace", () => {
+      expect(parseSutId({ [key]: " 1001 " }, key)).toBe(1001);
+    });
+
+    it("accepts SUT_GID decimal value", () => {
+      expect(
+        parseSutId({ OPENCLAW_QA_TELEGRAM_SUT_GID: "1002" }, "OPENCLAW_QA_TELEGRAM_SUT_GID"),
+      ).toBe(1002);
+    });
+
+    it("accepts SUT_CLEANUP_TIMEOUT_MS decimal value", () => {
+      expect(
+        parseSutId(
+          { OPENCLAW_QA_TELEGRAM_SUT_CLEANUP_TIMEOUT_MS: "60000" },
+          "OPENCLAW_QA_TELEGRAM_SUT_CLEANUP_TIMEOUT_MS",
+        ),
+      ).toBe(60000);
+    });
+
+    it("rejects SUT_GID hex value", () => {
+      expect(() =>
+        parseSutId({ OPENCLAW_QA_TELEGRAM_SUT_GID: "0x3e9" }, "OPENCLAW_QA_TELEGRAM_SUT_GID"),
+      ).toThrow("OPENCLAW_QA_TELEGRAM_SUT_GID must be a positive integer.");
+    });
+
+    it("rejects SUT_CLEANUP_TIMEOUT_MS hex value", () => {
+      expect(() =>
+        parseSutId(
+          { OPENCLAW_QA_TELEGRAM_SUT_CLEANUP_TIMEOUT_MS: "0x3e8" },
+          "OPENCLAW_QA_TELEGRAM_SUT_CLEANUP_TIMEOUT_MS",
+        ),
+      ).toThrow("OPENCLAW_QA_TELEGRAM_SUT_CLEANUP_TIMEOUT_MS must be a positive integer.");
+    });
+  });
+
+  it.each([
+    {
+      envKey: "OPENCLAW_QA_TELEGRAM_SUT_UID",
+      badValue: "0x3e9",
+      label: "uid-hex",
+    },
+    {
+      envKey: "OPENCLAW_QA_TELEGRAM_SUT_UID",
+      badValue: "1e3",
+      label: "uid-exponent",
+    },
+    {
+      envKey: "OPENCLAW_QA_TELEGRAM_SUT_UID",
+      badValue: "1001.5",
+      label: "uid-fraction",
+    },
+    {
+      envKey: "OPENCLAW_QA_TELEGRAM_SUT_GID",
+      badValue: "0x3ea",
+      label: "gid-hex",
+    },
+    {
+      envKey: "OPENCLAW_QA_TELEGRAM_SUT_CLEANUP_TIMEOUT_MS",
+      badValue: "0x3e8",
+      label: "cleanup-hex",
+    },
+  ])(
+    "rejects non-decimal Telegram SUT $label before starting a gateway",
+    async ({ envKey, badValue, label }) => {
+      const candidateRoot = path.join(telegramArtifactsDir, `candidate-${label}`);
+      const boundaryDir = path.join(telegramArtifactsDir, `boundary-${label}`);
+      const launcherPath = path.join(telegramArtifactsDir, `launcher-${label}`);
+      const runtimeRoot = path.join(telegramArtifactsDir, `runtime-${label}`);
+      const runtimeTempParent = path.join(runtimeRoot, "tmp");
+      const preloadPath = path.join(runtimeRoot, "openclaw-telegram-preentry.mjs");
+      const runtimeEntryPath = path.join(candidateRoot, "dist", "index.js");
+      await fs.mkdir(path.dirname(runtimeEntryPath), { recursive: true });
+      await fs.mkdir(boundaryDir);
+      await fs.mkdir(runtimeTempParent, { recursive: true });
+      await fs.writeFile(launcherPath, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+      await fs.writeFile(preloadPath, "export {};\n", { mode: 0o600 });
+      await fs.writeFile(runtimeEntryPath, "export {};\n", { mode: 0o600 });
+      vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_FORWARDED_ENV_KEYS", "HOME,PATH");
+      vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_CLEANUP_TIMEOUT_MS", "60000");
+      vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_GID", "1002");
+      vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_OPENCLAW_COMMAND", launcherPath);
+      vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_PRELOAD_PATH", preloadPath);
+      vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_PROCESS_BOUNDARY_DIR", boundaryDir);
+      vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_RUNTIME_EXECUTABLE", process.execPath);
+      vi.stubEnv("OPENCLAW_QA_TELEGRAM_SUT_UID", "1001");
+      vi.stubEnv(envKey, badValue);
+
+      await expect(
+        runQaTelegramCommand({
+          repoRoot: candidateRoot,
+          scenarioIds: ["telegram-help-command"],
+        }),
+      ).rejects.toThrow(`${envKey} must be a positive integer.`);
+
+      expect(runQaFlowSuiteFromRuntime).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects non-executable Telegram launcher files before starting a gateway", async () => {
     const launcherPath = path.join(telegramArtifactsDir, "non-executable-launcher");
