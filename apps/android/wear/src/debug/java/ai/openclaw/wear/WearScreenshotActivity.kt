@@ -37,12 +37,12 @@ internal object WearScreenshotFixture {
         ),
       agentControlsSupported = true,
       gatewayControlsSupported = true,
-      activeSessionId = "agent:main:release-readiness",
+      activeSessionId = "agent:main:weekly-priorities",
       sessions =
         listOf(
           WearSessionSummary(
-            id = "agent:main:release-readiness",
-            title = "Release readiness",
+            id = "agent:main:weekly-priorities",
+            title = "Weekly priorities",
             updatedAtEpochMillis = 1_783_555_200_000,
             selected = true,
           ),
@@ -58,17 +58,17 @@ internal object WearScreenshotFixture {
           WearChatMessage(
             id = "wear-screenshot-user",
             role = "user",
-            text = "Is the Android release ready?",
+            text = "What should I focus on today?",
             timestamp = 1_783_555_140_000,
           ),
           WearChatMessage(
             id = "wear-screenshot-assistant",
             role = "assistant",
-            text = "Phone and watch checks are green. Ready for review.",
+            text = "Start with your top task, then review today's notes.",
             timestamp = 1_783_555_200_000,
           ),
         ),
-      selectedModelRef = "openai/gpt-5.6",
+      selectedModelRef = null,
     )
 }
 

@@ -97,7 +97,7 @@ android {
 }
 
 androidComponents {
-  onVariants(selector().all()) { variant ->
+  onVariants(selector().withBuildType("release")) { variant ->
     variant.lifecycleTasks.registerPreBuild(validatePairedWearVersionCode)
   }
 }

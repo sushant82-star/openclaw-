@@ -614,17 +614,21 @@ wait_for_scene_ready() {
   local marker
   local timeout_seconds="${ANDROID_SCREENSHOT_SCENE_TIMEOUT_SECONDS:-45}"
   local deadline=$((SECONDS + timeout_seconds))
+  local device_dump_path="/data/local/tmp/openclaw-screenshot-ui.xml"
 
   marker="$(scene_ready_text "$scene")"
   while (( SECONDS < deadline )); do
-    if "$adb" -s "$serial" exec-out uiautomator dump /dev/tty >"$dump_path" 2>/dev/null; then
+    if "$adb" -s "$serial" shell uiautomator dump "$device_dump_path" >/dev/null 2>&1 &&
+      "$adb" -s "$serial" exec-out cat "$device_dump_path" >"$dump_path" 2>/dev/null; then
       if grep -Fq "$marker" "$dump_path"; then
+        "$adb" -s "$serial" shell rm -f "$device_dump_path" >/dev/null 2>&1 || true
         return
       fi
     fi
     sleep 1
   done
 
+  "$adb" -s "$serial" shell rm -f "$device_dump_path" >/dev/null 2>&1 || true
   echo "Timed out waiting for scene '${scene}' to expose '${marker}' in the Android UI tree." >&2
   return 1
 }

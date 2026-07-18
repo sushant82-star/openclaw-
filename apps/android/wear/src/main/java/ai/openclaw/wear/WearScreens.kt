@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -53,9 +55,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -426,7 +431,7 @@ private fun VoicePage(
       modifier =
         Modifier
           .fillMaxSize()
-          .padding(top = 28.dp, bottom = 28.dp)
+          .padding(top = 24.dp, bottom = 24.dp)
           .graphicsLayer {
             translationX = if (showSwipeHint) swipeHintOffset else 0f
           },
@@ -564,12 +569,37 @@ private fun VoiceHomeMode(
       state == RealtimeVoiceButtonState.ERROR -> colors.danger
       else -> colors.voiceAccent
     }
-  Box(
+  val liveVoiceDescription = stringResource(R.string.live_voice)
+  val liveClickLabel =
+    when {
+      ttsOnly -> stringResource(R.string.stop_speaking)
+      realtimeActive -> stringResource(R.string.stop_live_voice)
+      else -> stringResource(R.string.start_live_voice)
+    }
+  val dictateLabel = stringResource(R.string.dictate)
+  val fontScale = LocalDensity.current.fontScale
+  val voiceHorizontalPadding = if (fontScale > 1.1f) 4.dp else 6.dp
+  BoxWithConstraints(
     modifier =
       Modifier
         .fillMaxSize()
-        .padding(horizontal = 14.dp),
+        .padding(horizontal = voiceHorizontalPadding),
   ) {
+    val compactLayout = maxWidth <= 184.dp
+    val compactLargeText = compactLayout && fontScale > 1.1f
+    val voiceOrbSize =
+      when {
+        compactLargeText -> 68.dp
+        compactLayout -> 80.dp
+        else -> 92.dp
+      }
+    val voiceContentHeight =
+      when {
+        compactLargeText -> 132.dp
+        compactLayout -> 144.dp
+        else -> 156.dp
+      }
+    val voiceControlOffset = 16.dp
     Row(
       modifier =
         Modifier
@@ -583,42 +613,51 @@ private fun VoiceHomeMode(
         detail = stringResource(R.string.dictate),
         accent = colors.voiceAccent,
         onClick = if (dictateEnabled) startDictate else null,
+        onClickLabel = dictateLabel,
         modifier =
           Modifier
+            .offset(y = voiceControlOffset)
             .weight(1f),
       )
       Box(
         modifier =
           Modifier
-            .width(92.dp)
-            .height(134.dp),
+            .width(voiceOrbSize)
+            .height(voiceContentHeight),
       ) {
         VoiceGestureLabel(
-          title = stringResource(R.string.double_tap),
+          title = stringResource(R.string.open),
           detail = stringResource(R.string.thread),
           accent = colors.voiceAccent,
+          onClick = onOpenThread,
+          onClickLabel = stringResource(R.string.open_thread),
           verticalPadding = 0.dp,
           modifier =
             Modifier
               .align(Alignment.TopCenter)
-              .offset(y = (-4).dp)
+              .height(48.dp)
               .fillMaxWidth(),
         )
         VoiceOrb(
           accent = accent,
           containerColor = containerColor,
           pulse = dictatePreview || state != RealtimeVoiceButtonState.IDLE,
-          size = 92.dp,
+          size = voiceOrbSize,
           modifier =
             Modifier
               .align(Alignment.Center)
+              .offset(y = voiceControlOffset)
               .combinedClickable(
-                enabled = !dictatePreview,
+                enabled = liveEnabled,
+                onClickLabel = liveClickLabel,
                 role = Role.Button,
                 onClick = toggleLive,
                 onDoubleClick = onOpenThread,
-                onLongClick = startDictate,
-              ),
+                onLongClickLabel = dictateLabel.takeIf { dictateEnabled },
+                onLongClick = startDictate.takeIf { dictateEnabled },
+              ).semantics {
+                contentDescription = liveVoiceDescription
+              },
         ) {
           if (
             dictatePreview ||
@@ -640,8 +679,8 @@ private fun VoiceHomeMode(
           Text(
             text = status,
             color = colors.textMuted,
-            fontSize = 10.sp,
-            lineHeight = 10.sp,
+            fontSize = 12.sp,
+            lineHeight = 12.sp,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -658,16 +697,16 @@ private fun VoiceHomeMode(
         detail = stringResource(R.string.live),
         accent = colors.voiceAccent,
         onClick = if (liveEnabled) toggleLive else null,
+        onClickLabel = liveClickLabel,
         modifier =
           Modifier
-            .offset(x = (-6).dp)
+            .offset(y = voiceControlOffset)
             .weight(1f),
       )
     }
   }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VoiceGestureLabel(
   title: String,
@@ -675,15 +714,15 @@ private fun VoiceGestureLabel(
   accent: Color,
   modifier: Modifier = Modifier,
   onClick: (() -> Unit)? = null,
-  onDoubleClick: (() -> Unit)? = null,
+  onClickLabel: String? = null,
   verticalPadding: androidx.compose.ui.unit.Dp = 10.dp,
 ) {
   val interactionModifier =
-    if (onClick != null || onDoubleClick != null) {
-      Modifier.combinedClickable(
+    if (onClick != null) {
+      Modifier.clickable(
         role = Role.Button,
-        onClick = { onClick?.invoke() },
-        onDoubleClick = onDoubleClick,
+        onClickLabel = onClickLabel,
+        onClick = onClick,
       )
     } else {
       Modifier
@@ -692,22 +731,29 @@ private fun VoiceGestureLabel(
     modifier =
       modifier
         .then(interactionModifier)
-        .padding(vertical = verticalPadding),
+        .then(
+          if (onClick != null) {
+            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+          } else {
+            Modifier
+          },
+        ).padding(vertical = verticalPadding),
     horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.Center,
   ) {
     Text(
       text = title,
       color = accent,
-      fontSize = 10.sp,
-      lineHeight = 10.sp,
+      fontSize = 12.sp,
+      lineHeight = 14.sp,
       fontWeight = FontWeight.SemiBold,
       textAlign = TextAlign.Center,
     )
     Text(
       text = detail,
       color = OpenClawWearTheme.colors.textMuted,
-      fontSize = 10.sp,
-      lineHeight = 10.sp,
+      fontSize = 12.sp,
+      lineHeight = 14.sp,
       textAlign = TextAlign.Center,
       maxLines = 1,
     )
@@ -725,6 +771,13 @@ private fun ThreadVoiceMode(
 ) {
   val colors = OpenClawWearTheme.colors
   val listState = rememberTransformingLazyColumnState()
+  val liveVoiceDescription = stringResource(R.string.live_voice)
+  val liveClickLabel =
+    if (realtimeActive) {
+      stringResource(R.string.stop_live_voice)
+    } else {
+      stringResource(R.string.start_live_voice)
+    }
   Box(modifier = Modifier.fillMaxSize()) {
     TransformingLazyColumn(
       modifier =
@@ -741,8 +794,8 @@ private fun ThreadVoiceMode(
           Text(
             text = stringResource(R.string.no_live_conversation),
             color = colors.textMuted,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 30.dp, vertical = 20.dp),
           )
@@ -769,11 +822,12 @@ private fun ThreadVoiceMode(
         modifier =
           Modifier
             .width(70.dp)
-            .height(34.dp)
-            .background(colors.surfaceRaised, RoundedCornerShape(17.dp))
-            .border(1.dp, colors.borderStrong, RoundedCornerShape(17.dp))
+            .height(48.dp)
+            .background(colors.surfaceRaised, RoundedCornerShape(24.dp))
+            .border(1.dp, colors.borderStrong, RoundedCornerShape(24.dp))
             .clickable(
               enabled = inputEnabled && !actionBusy && !realtimeActive,
+              onClickLabel = stringResource(R.string.type),
               role = Role.Button,
               onClick = onType,
             ),
@@ -787,14 +841,14 @@ private fun ThreadVoiceMode(
             } else {
               colors.textMuted
             },
-          fontSize = 10.sp,
+          fontSize = 12.sp,
           fontWeight = FontWeight.SemiBold,
         )
       }
       Box(
         modifier =
           Modifier
-            .size(36.dp)
+            .size(48.dp)
             .background(
               color = if (realtimeActive) colors.voiceAccent else colors.surfaceRaised,
               shape = CircleShape,
@@ -804,9 +858,12 @@ private fun ThreadVoiceMode(
               shape = CircleShape,
             ).clickable(
               enabled = realtimeActive || (inputEnabled && !actionBusy),
+              onClickLabel = liveClickLabel,
               role = Role.Button,
               onClick = onRealtimeTalk,
-            ),
+            ).semantics {
+              contentDescription = liveVoiceDescription
+            },
         contentAlignment = Alignment.Center,
       ) {
         MicrophoneGlyph(
@@ -1651,7 +1708,7 @@ private fun ThemeModeOption(
   Box(
     modifier =
       modifier
-        .height(40.dp)
+        .height(48.dp)
         .background(
           color = if (selected) colors.primary else Color.Transparent,
           shape = RoundedCornerShape(9.dp),
@@ -1689,15 +1746,17 @@ private fun SelectionButton(
       ButtonDefaults.buttonColors(
         containerColor = if (selected) colors.primary else colors.surfaceRaised,
         contentColor = if (selected) colors.primaryText else colors.text,
+        secondaryContentColor = if (selected) colors.primaryText else colors.text,
         disabledContainerColor =
           if (selected) colors.primary else colors.surface,
         disabledContentColor =
+          if (selected) colors.primaryText else colors.textMuted,
+        disabledSecondaryContentColor =
           if (selected) colors.primaryText else colors.textMuted,
       ),
     modifier =
       Modifier
         .fillMaxWidth()
-        .padding(horizontal = 12.dp)
         .border(
           width = 1.dp,
           color =
@@ -1708,22 +1767,22 @@ private fun SelectionButton(
             },
           shape = RoundedCornerShape(26.dp),
         ),
+    secondaryLabel = {
+      Text(
+        text = detail,
+        fontSize = 10.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    },
     label = {
-      Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-          text = title,
-          fontSize = 14.sp,
-          fontWeight = FontWeight.SemiBold,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = detail,
-          fontSize = 10.sp,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
+      Text(
+        text = title,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+      )
     },
   )
 }
@@ -1746,6 +1805,11 @@ private fun ActionButton(
         disabledContainerColor = colors.surface,
         disabledContentColor = colors.textMuted,
       ),
+    contentPadding =
+      PaddingValues(
+        horizontal = 8.dp,
+        vertical = ButtonDefaults.ButtonVerticalPadding,
+      ),
     modifier = modifier,
     label = {
       Text(
@@ -1753,6 +1817,8 @@ private fun ActionButton(
         modifier = Modifier.fillMaxWidth(),
         fontWeight = FontWeight.SemiBold,
         textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
     },
   )

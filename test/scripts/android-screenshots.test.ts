@@ -83,7 +83,8 @@ else if (starts("shell", "getprop", "sys.boot_completed")) process.stdout.write(
 else if (starts("shell", "pm", "list", "features")) process.stdout.write(device?.watch ? "feature:android.hardware.type.watch\\n" : "feature:android.hardware.camera\\n");
 else if (starts("shell", "wm", "size") && command.length === 3) process.stdout.write("Physical size: 454x454\\n");
 else if (starts("shell", "wm", "density") && command.length === 3) process.stdout.write("Physical density: 320\\n");
-else if (starts("exec-out", "uiautomator", "dump")) process.stdout.write("<hierarchy text=\\\"Overview Ready when you are Ready to talk OpenClaw mobile Wake listener Connection between this phone and OpenClaw. CHAT Dictate AGENTS SESSIONS CONTROLS\\\" />\\n");
+else if (starts("shell", "uiautomator", "dump")) process.stdout.write("");
+else if (starts("exec-out", "cat", "/data/local/tmp/openclaw-screenshot-ui.xml")) process.stdout.write("<hierarchy><node text=\\\"Overview Ready when you are Ready to talk OpenClaw mobile Wake listener Connection between this phone and OpenClaw. CHAT Dictate AGENTS SESSIONS CONTROLS\\\" /></hierarchy>\\n");
 else if (starts("exec-out", "screencap", "-p")) process.stdout.write("fake-png");
 else if (starts("shell", "am", "start")) process.stdout.write("Status: ok\\n");
 else if (starts("logcat", "-d")) process.stdout.write("fake logcat\\n");
@@ -301,6 +302,17 @@ describe("android screenshots script", () => {
     expect(starts.every((call) => !call.includes("openclaw.screenshotMode"))).toBe(true);
     const captures = adbCalls.filter((call) => call.includes("screencap"));
     expect(captures).toHaveLength(10);
+    const uiDumpCalls = adbCalls.filter(
+      (call) => call.includes("shell") && call.includes("uiautomator") && call.includes("dump"),
+    );
+    const uiDumpReads = adbCalls.filter(
+      (call) => call.includes("exec-out") && call.includes("cat"),
+    );
+    expect(uiDumpCalls).toHaveLength(5);
+    expect(uiDumpReads).toHaveLength(5);
+    expect(adbCalls.some((call) => call.includes("exec-out") && call.includes("uiautomator"))).toBe(
+      false,
+    );
     expect(sipsCalls).toHaveLength(10);
     expect(sipsCalls.filter((call) => call.includes("-s format tiff"))).toHaveLength(5);
     expect(sipsCalls.filter((call) => call.includes("-s format jpeg"))).toHaveLength(5);
@@ -309,6 +321,14 @@ describe("android screenshots script", () => {
       "apps/android/fastlane/metadata/android/en-US/images/wearScreenshots",
     );
     expect(readdirSync(outputDir).filter((name) => name.endsWith(".jpg"))).toHaveLength(5);
+    const uiDumpDir = path.join(root, ".artifacts/android-wear-screenshots/latest/en-US/ui-dumps");
+    const uiDumps = readdirSync(uiDumpDir).filter((name) => name.endsWith(".xml"));
+    expect(uiDumps).toHaveLength(5);
+    for (const uiDump of uiDumps) {
+      const contents = readFileSync(path.join(uiDumpDir, uiDump), "utf8");
+      expect(contents.trim().endsWith("</hierarchy>")).toBe(true);
+      expect(contents).not.toContain("UI hierchary dumped to:");
+    }
     const manifest = readFileSync(
       path.join(root, ".artifacts/android-wear-screenshots/latest/en-US/manifest.txt"),
       "utf8",

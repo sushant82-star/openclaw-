@@ -178,6 +178,18 @@ describe("Android release artifacts", () => {
     }
   });
 
+  it("limits the paired-version gate to Wear release variants", () => {
+    const packageJson = JSON.parse(fs.readFileSync("package.json", "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    const wearGradle = fs.readFileSync("apps/android/wear/build.gradle.kts", "utf8");
+
+    expect(packageJson.scripts["android:assemble"]).toContain(":wear:assembleDebug");
+    expect(wearGradle).toContain('tasks.register("validatePairedWearVersionCode")');
+    expect(wearGradle).toContain('onVariants(selector().withBuildType("release"))');
+    expect(wearGradle).not.toContain("onVariants(selector().all())");
+  });
+
   it("rejects unknown artifact selectors", () => {
     const result = run(["--artifact", "debug", "--dry-run"]);
 
