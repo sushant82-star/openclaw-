@@ -147,8 +147,11 @@ function payloadMessageIsErrorProjection(
     return false;
   }
   const errorText = payload.errorMessage?.trim();
-  if (!errorText || messageText.startsWith("⚠️") || messageText.startsWith("Error:")) {
+  if (messageText.startsWith("⚠️") || messageText.startsWith("Error:")) {
     return true;
+  }
+  if (!errorText) {
+    return false;
   }
   const projectedErrorText =
     errorText.startsWith("⚠️") || errorText.startsWith("Error:")
