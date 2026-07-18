@@ -2467,6 +2467,10 @@ export function buildGatewaySessionInfo(params: {
  */
 const SESSIONS_LIST_YIELD_BATCH_SIZE = 10;
 const SESSIONS_LIST_DEFAULT_LIMIT = 100;
+// Callers (including the shipped sessions_list agent tool) pass limit through
+// with only a lower bound, so pathological values would force a full store
+// scan and row materialization; clamp to a bounded window.
+const SESSIONS_LIST_MAX_LIMIT = 1000;
 
 type SessionEntrySelection = {
   entries: SessionEntryPair[];
@@ -2484,7 +2488,7 @@ function resolveSessionsListLimit(
   if (typeof opts.limit !== "number" || !Number.isFinite(opts.limit)) {
     return defaultLimit;
   }
-  return Math.max(1, Math.floor(opts.limit));
+  return Math.min(Math.max(1, Math.floor(opts.limit)), SESSIONS_LIST_MAX_LIMIT);
 }
 
 function resolveSessionsListOffset(opts: SessionsListParams): number {
