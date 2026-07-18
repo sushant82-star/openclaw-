@@ -1676,18 +1676,24 @@ describe("openai-completions stop-reason tool-call guard", () => {
 
     expect(result.stopReason).toBe("error");
 
-    if (!capturedMessages) throw new Error("expected captured messages");
+    if (!capturedMessages) {
+      throw new Error("expected captured messages");
+    }
     const messages: Array<Record<string, unknown>> = capturedMessages;
 
     const toolMessage = messages.find((m) => m.role === "tool") as
       | { tool_call_id?: string }
       | undefined;
     expect(toolMessage).toBeDefined();
-    if (!toolMessage) throw new Error("expected tool message");
+    if (!toolMessage) {
+      throw new Error("expected tool message");
+    }
 
     const normalizedId = toolMessage.tool_call_id;
     expect(normalizedId).toBeDefined();
-    if (normalizedId == null) throw new Error("expected tool call id");
+    if (normalizedId == null) {
+      throw new Error("expected tool call id");
+    }
 
     // Must not contain an unpaired surrogate at the tail.
     expect(normalizedId.length).toBeLessThanOrEqual(40);
