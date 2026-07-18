@@ -1986,6 +1986,32 @@ describe("handleChatGatewayEvent", () => {
     expectTextChatMessage(state.chatMessages[0], "assistant", "OK");
   });
 
+  it("does not treat error guidance containing the stream as assistant content", () => {
+    const state = createState({
+      sessionKey: "main",
+      chatRunId: "run-1",
+      chatStream: "auth",
+      chatStreamStartedAt: 100,
+    });
+
+    expect(
+      handleChatGatewayEvent(state, {
+        runId: "run-1",
+        sessionKey: "main",
+        state: "error",
+        errorMessage: "provider request failed",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Configure auth, then retry." }],
+          timestamp: 101,
+        },
+      }),
+    ).toBe("error");
+    expect(state.chatMessages).toHaveLength(1);
+    expectTextChatMessage(state.chatMessages[0], "assistant", "auth");
+    expect(state.chatRunError).toEqual({ summary: "Configure auth, then retry." });
+  });
+
   it("keeps the post-tool stream tail without appending the error projection", () => {
     const message = {
       role: "assistant",

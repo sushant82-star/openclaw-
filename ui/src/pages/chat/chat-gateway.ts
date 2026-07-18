@@ -207,9 +207,16 @@ function resolveExtendedErrorAssistantMessage(
     .filter(Boolean);
   let searchIndex = 0;
   let matchedLength = 0;
-  for (const part of streamParts) {
+  for (const [partIndexInStream, part] of streamParts.entries()) {
     const partIndex = normalizedMessageText.indexOf(part, searchIndex);
-    if (partIndex < 0) {
+    // Reconstruct from the start with separators only; a loose substring match
+    // can promote unrelated recovery guidance into the assistant transcript.
+    if (
+      partIndex < 0 ||
+      (partIndexInStream === 0 && partIndex !== 0) ||
+      (partIndexInStream > 0 &&
+        !/^[\s.,;:!?…—–-]*$/u.test(normalizedMessageText.slice(searchIndex, partIndex)))
+    ) {
       return null;
     }
     searchIndex = partIndex + part.length;
