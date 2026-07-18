@@ -1554,5 +1554,9 @@
   {
     "source": "Baseten (Inkling + Model APIs)",
     "target": "Baseten（Inkling + Model APIs）"
+  },
+  {
+    "source": "WebSocket origin gate",
+    "target": "WebSocket 源站网关"
   }
 ]
