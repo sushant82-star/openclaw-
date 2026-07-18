@@ -87,6 +87,60 @@ describe("normalizeCronJobCreate", () => {
     expect(blank.schedule).not.toHaveProperty("tz");
   });
 
+  it("isolates system-event jobs that explicitly request announce delivery", () => {
+    // A systemEvent with an explicit announce delivery block but no pinned
+    // sessionTarget used to default to "main" and then be rejected by
+    // assertDeliverySupport ('...only supported for sessionTarget="isolated"').
+    // It should instead become an isolated agent turn so the requested
+    // delivery is honored, carrying the event text into the agent message.
+    const normalized = normalizeCronJobCreate({
+      name: "watch-and-notify",
+      enabled: true,
+      schedule: { kind: "every", everyMs: 30_000 },
+      wakeMode: "now",
+      payload: { kind: "systemEvent", text: "Check the incident dashboard" },
+      delivery: { mode: "announce", channel: "telegram", to: "100000" },
+    }) as unknown as Record<string, unknown>;
+
+    expect(normalized.sessionTarget).toBe("isolated");
+    expect(normalized.payload).toEqual({
+      kind: "agentTurn",
+      message: "Check the incident dashboard",
+    });
+    expect(normalized.delivery).toMatchObject({ mode: "announce", channel: "telegram" });
+  });
+
+  it("keeps system-event jobs on main when no channel delivery is requested", () => {
+    const normalized = normalizeCronJobCreate({
+      name: "quiet-reminder",
+      enabled: true,
+      schedule: { kind: "every", everyMs: 30_000 },
+      wakeMode: "now",
+      payload: { kind: "systemEvent", text: "Nightly digest" },
+    }) as unknown as Record<string, unknown>;
+
+    expect(normalized.sessionTarget).toBe("main");
+    expect(normalized.payload).toMatchObject({ kind: "systemEvent", text: "Nightly digest" });
+  });
+
+  it("does not isolate mode-only announce delivery without a routable target", () => {
+    // A bare `{ mode: "announce" }` has no channel/to/threadId/accountId, so
+    // isolating it would not produce a deliverable job -- it would just move
+    // the existing rejection from create time to execution time. Keep it on
+    // main so the current creation-time validation still applies.
+    const normalized = normalizeCronJobCreate({
+      name: "targetless-announce",
+      enabled: true,
+      schedule: { kind: "every", everyMs: 30_000 },
+      wakeMode: "now",
+      payload: { kind: "systemEvent", text: "No target here" },
+      delivery: { mode: "announce" },
+    }) as unknown as Record<string, unknown>;
+
+    expect(normalized.sessionTarget).toBe("main");
+    expect(normalized.payload).toMatchObject({ kind: "systemEvent", text: "No target here" });
+  });
+
   it("normalizes trigger scripts and preserves patch clears", () => {
     const normalized = normalizeCronJobCreate({
       name: "watcher",
