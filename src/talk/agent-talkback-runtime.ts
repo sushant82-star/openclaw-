@@ -35,7 +35,7 @@ export type RealtimeVoiceAgentTalkbackQueueParams = {
     signal: AbortSignal;
   }) => Promise<RealtimeVoiceAgentTalkbackResult>;
   /** Delivers final speakable text back to the realtime provider/session. */
-  deliver: (text: string) => void;
+  deliver: (text: string, metadata?: unknown) => void;
 };
 
 type PendingQuestion = {
@@ -58,6 +58,14 @@ export function createRealtimeVoiceAgentTalkbackQueue(
     }
     clearTimeout(debounceTimer);
     debounceTimer = undefined;
+  };
+
+  const deliver = (text: string, metadata: unknown) => {
+    if (metadata === undefined) {
+      params.deliver(text);
+    } else {
+      params.deliver(text, metadata);
+    }
   };
 
   const run = async (pending: PendingQuestion): Promise<void> => {
@@ -104,7 +112,7 @@ export function createRealtimeVoiceAgentTalkbackQueue(
           `${params.logPrefix} consult done: elapsedMs=${Date.now() - consultStartedAt} answerChars=${text.length} queued=${pendingQuestions.length}`,
         );
         if (!params.isStopped() && text) {
-          params.deliver(text);
+          deliver(text, currentQuestion.metadata);
         }
         nextQuestion = pendingQuestions.shift();
       }
@@ -117,7 +125,7 @@ export function createRealtimeVoiceAgentTalkbackQueue(
       const elapsedDetail =
         consultStartedAt === undefined ? "" : ` elapsedMs=${Date.now() - consultStartedAt}`;
       params.logger.warn(`${params.logPrefix} consult failed:${elapsedDetail} ${message}`);
-      params.deliver(params.fallbackText);
+      deliver(params.fallbackText, nextQuestion?.metadata);
     } finally {
       active = false;
       const queuedQuestion = pendingQuestions.shift();

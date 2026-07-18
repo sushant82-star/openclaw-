@@ -1487,6 +1487,8 @@ describe("talk.session unified handlers", () => {
         mode: "realtime",
         transport: "gateway-relay",
         brain: "agent-consult",
+        sessionKey: "agent:main:main",
+        agentConsultOwner: "gateway",
         provider: "openai",
         model: "gpt-realtime",
         voice: "alloy",
@@ -1524,7 +1526,13 @@ describe("talk.session unified handlers", () => {
       string,
       unknown
     >;
-    expectRecordFields(relayCreateInput, { connId: "conn-1", provider, language: "de" });
+    expectRecordFields(relayCreateInput, {
+      connId: "conn-1",
+      provider,
+      language: "de",
+      sessionKey: "agent:main:main",
+      manageAgentConsult: true,
+    });
     expectRecordFields(relayCreateInput.providerConfig, {
       apiKey: "openai-key",
       model: "gpt-realtime",

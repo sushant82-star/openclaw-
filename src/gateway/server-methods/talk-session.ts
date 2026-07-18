@@ -20,7 +20,6 @@ import { REALTIME_VOICE_AGENT_CONSULT_TOOL } from "../../talk/agent-consult-tool
 import { REALTIME_VOICE_AGENT_CONTROL_TOOL } from "../../talk/agent-run-control-shared.js";
 import { controlRealtimeVoiceAgentRun } from "../../talk/agent-run-control.js";
 import { resolveConfiguredRealtimeVoiceProvider } from "../../talk/provider-resolver.js";
-import type { TalkBrain, TalkMode, TalkTransport } from "../../talk/talk-events.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { resolveSessionKeyFromResolveParams } from "../sessions-resolve.js";
 import {
@@ -57,6 +56,12 @@ import {
 import { formatForLog } from "../ws-log.js";
 import { acknowledgeTalkSessionMark } from "./talk-session-mark.js";
 import {
+  normalizeTalkSessionBrain,
+  normalizeTalkSessionMode,
+  normalizeTalkSessionTransport,
+  resolveTalkSessionAgentConsultOwner,
+} from "./talk-session-normalization.js";
+import {
   broadcastTalkRoomEvents,
   buildRealtimeInstructions,
   buildRealtimeVoiceLaunchOptions,
@@ -76,35 +81,6 @@ import { assertValidParams } from "./validation.js";
  * can enforce the correct connection ownership for its concrete backend.
  */
 type ManagedRoomTalkSession = Extract<UnifiedTalkSessionRecord, { kind: "managed-room" }>;
-
-function normalizeTalkSessionMode(params: { mode?: string; transport?: string }): TalkMode {
-  const mode = normalizeOptionalLowercaseString(params.mode) as TalkMode | undefined;
-  if (mode) {
-    return mode;
-  }
-  return normalizeOptionalLowercaseString(params.transport) === "managed-room"
-    ? "stt-tts"
-    : "realtime";
-}
-
-function normalizeTalkSessionTransport(params: {
-  mode: TalkMode;
-  transport?: string;
-}): TalkTransport {
-  const transport = normalizeOptionalLowercaseString(params.transport) as TalkTransport | undefined;
-  if (transport) {
-    return transport;
-  }
-  return params.mode === "stt-tts" ? "managed-room" : "gateway-relay";
-}
-
-function normalizeTalkSessionBrain(params: { mode: TalkMode; brain?: string }): TalkBrain {
-  const brain = normalizeOptionalLowercaseString(params.brain) as TalkBrain | undefined;
-  if (brain) {
-    return brain;
-  }
-  return params.mode === "transcription" ? "none" : "agent-consult";
-}
 
 function isActiveManagedRoomClient(
   session: { handoffId: string },
@@ -321,6 +297,17 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           requested: params,
           defaults: realtimeConfig,
         });
+        const agentConsult = resolveTalkSessionAgentConsultOwner({
+          owner: params.agentConsultOwner,
+          sessionKey: params.sessionKey,
+        });
+        if (agentConsult.gatewayOwned && !agentConsult.sessionKey) {
+          respondInvalidRequest(
+            respond,
+            `talk.session.create agentConsultOwner="gateway" requires sessionKey`,
+          );
+          return;
+        }
         const session = createTalkRealtimeRelaySession({
           context,
           connId,
@@ -330,9 +317,10 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           instructions: buildRealtimeInstructions(realtimeConfig.instructions),
           tools: [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL],
           model: launchOptions.model,
-          sessionKey: normalizeOptionalString(params.sessionKey),
+          sessionKey: agentConsult.sessionKey,
           voice: launchOptions.voice,
           language: normalizeOptionalLowercaseString(params.language),
+          manageAgentConsult: agentConsult.gatewayOwned,
           forceAgentConsultOnFinalTranscript:
             realtimeConfig.consultRouting === "force-agent-consult",
         });
