@@ -1791,7 +1791,7 @@ describe("handleChatGatewayEvent", () => {
     expect(state.chatRunError).toEqual({ summary: "Error: gateway disconnected" });
   });
 
-  it("does not append an error projection that extends a short stream", () => {
+  it("drops an error projection that extends a short stream", () => {
     const state = createState({
       sessionKey: "main",
       chatRunId: "run-1",
@@ -1812,8 +1812,32 @@ describe("handleChatGatewayEvent", () => {
         },
       }),
     ).toBe("error");
-    expect(state.chatMessages).toHaveLength(1);
-    expectTextChatMessage(state.chatMessages[0], "assistant", "Error");
+    expect(state.chatMessages).toEqual([]);
+    expect(state.chatRunError).toEqual({ summary: "Error: provider unavailable" });
+  });
+
+  it("drops partially streamed error guidance that differs from the raw gateway error", () => {
+    const state = createState({
+      sessionKey: "main",
+      chatRunId: "run-1",
+      chatStream: "Error: provider unavail",
+      chatStreamStartedAt: 100,
+    });
+
+    expect(
+      handleChatGatewayEvent(state, {
+        runId: "run-1",
+        sessionKey: "main",
+        state: "error",
+        errorMessage: "provider request failed",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Error: provider unavailable" }],
+          timestamp: 101,
+        },
+      }),
+    ).toBe("error");
+    expect(state.chatMessages).toEqual([]);
     expect(state.chatRunError).toEqual({ summary: "Error: provider unavailable" });
   });
 
@@ -2057,6 +2081,29 @@ describe("handleChatGatewayEvent", () => {
     expect(handleChatGatewayEvent(state, payload)).toBe("error");
     expect(state.chatMessages).toEqual([]);
     expect(state.chatRunError).toEqual({ summary: errorText });
+  });
+
+  it("drops a partially streamed legacy error projection", () => {
+    const state = createState({
+      sessionKey: "main",
+      chatRunId: "run-1",
+      chatStream: "Error: legacy gateway fail",
+      chatStreamStartedAt: 9,
+    });
+    const payload: ChatEventPayload = {
+      runId: "run-1",
+      sessionKey: "main",
+      state: "error",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Error: legacy gateway failure" }],
+        timestamp: 10,
+      },
+    };
+
+    expect(handleChatGatewayEvent(state, payload)).toBe("error");
+    expect(state.chatMessages).toEqual([]);
+    expect(state.chatRunError).toEqual({ summary: "Error: legacy gateway failure" });
   });
 
   it("uses server-provided error guidance as the alert copy", () => {

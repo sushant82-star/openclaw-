@@ -138,14 +138,17 @@ function resolveGatewayErrorText(payload: ChatEventPayload): string {
     : `Error: ${errorText}`;
 }
 
-function payloadMessageMatchesGatewayError(
+function payloadMessageIsErrorProjection(
   payload: ChatEventPayload,
   message: Record<string, unknown>,
 ): boolean {
   const messageText = extractText(message)?.trim();
-  const errorText = payload.errorMessage?.trim();
-  if (!messageText || !errorText) {
+  if (!messageText) {
     return false;
+  }
+  const errorText = payload.errorMessage?.trim();
+  if (!errorText || messageText.startsWith("⚠️") || messageText.startsWith("Error:")) {
+    return true;
   }
   const projectedErrorText =
     errorText.startsWith("⚠️") || errorText.startsWith("Error:")
@@ -190,7 +193,7 @@ function resolveExtendedErrorAssistantMessage(
   if (
     !message ||
     shouldHideAssistantChatMessage(message) ||
-    payloadMessageMatchesGatewayError(payload, message)
+    payloadMessageIsErrorProjection(payload, message)
   ) {
     return null;
   }
@@ -356,13 +359,17 @@ function handleChatEvent(state: ChatState, payload?: ChatEventPayload) {
     }
     reconcileTerminalRun("interrupted", "killed");
   } else if (payload.state === "error") {
+    const payloadMessage = normalizeFinalAssistantMessage(payload.message);
+    const payloadMessageIsProjection = Boolean(
+      payloadMessage && payloadMessageIsErrorProjection(payload, payloadMessage),
+    );
     const extendedAssistantMessage = hadActiveRunBeforeEvent
       ? resolveExtendedErrorAssistantMessage(state, payload)
       : null;
     const payloadMessageProjectsStream =
       hadActiveRunBeforeEvent && errorPayloadMessageProjectsVisibleStream(state, payload);
-    const legacyErrorMessageProjectsStream =
-      payloadMessageProjectsStream && !payload.errorMessage?.trim();
+    const errorProjectionProjectsStream =
+      payloadMessageProjectsStream && payloadMessageIsProjection;
     if (extendedAssistantMessage) {
       // A terminal payload may complete genuine prose that only partially
       // streamed. Preserve that fuller answer before presenting the run error.
@@ -370,15 +377,14 @@ function handleChatEvent(state: ChatState, payload?: ChatEventPayload) {
         state.chatMessages,
         extendedAssistantMessage,
       );
-    } else if (hadActiveRunBeforeEvent && !legacyErrorMessageProjectsStream) {
+    } else if (hadActiveRunBeforeEvent && !errorProjectionProjectsStream) {
       state.chatMessages = materializeVisibleAssistantStreamMessages(state.chatMessages, state);
     }
     reconcileTerminalRun("interrupted", "failed");
     setChatRunError(
       state,
       hadActiveRunBeforeEvent
-        ? extendedAssistantMessage ||
-          (payloadMessageProjectsStream && !legacyErrorMessageProjectsStream)
+        ? extendedAssistantMessage || (payloadMessageProjectsStream && !payloadMessageIsProjection)
           ? resolveGatewayErrorText(payload)
           : resolveChatErrorText(payload)
         : payload.message
