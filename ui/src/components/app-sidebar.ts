@@ -9,7 +9,11 @@ import { pathForRoute } from "../app-route-paths.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
 import { controlUiPublicAssetPath } from "../app/public-assets.ts";
 import { t } from "../i18n/index.ts";
-import { normalizeAgentLabel, resolveAgentTextAvatar } from "../lib/agents/display.ts";
+import {
+  normalizeAgentLabel,
+  resolveAgentTextAvatar,
+  resolveFallbackAvatarInitial,
+} from "../lib/agents/display.ts";
 import "./menu-surface.ts";
 import "./session-menu.ts";
 import "./sidebar-agent-card.ts";
@@ -128,7 +132,7 @@ class AppSidebar extends AppSidebarSessionListElement {
     const cardName = cardAgent ? normalizeAgentLabel(cardAgent) : cardAgentId;
     const cardAvatarText =
       (cardAgent ? resolveAgentTextAvatar(cardAgent) : null) ??
-      (cardName || cardAgentId).slice(0, 1).toUpperCase();
+      resolveFallbackAvatarInitial(cardName || cardAgentId);
     return html`
       <div class="sidebar-brand">
         <openclaw-sidebar-agent-card

@@ -317,6 +317,26 @@ export function resolveAgentTextAvatar(
   return null;
 }
 
+const avatarInitialSegmenter =
+  typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
+/** First grapheme of a label for avatar fallback text (flags / ZWJ emoji stay intact). */
+export function resolveFallbackAvatarInitial(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) {
+    return "?";
+  }
+  if (avatarInitialSegmenter) {
+    for (const { segment } of avatarInitialSegmenter.segment(trimmed)) {
+      return segment.toLocaleUpperCase();
+    }
+  }
+  const firstCodePoint = Array.from(trimmed)[0];
+  return firstCodePoint ? firstCodePoint.toLocaleUpperCase() : "?";
+}
+
 export function agentBadgeText(agentId: string, defaultId: string | null) {
   return defaultId && agentId === defaultId ? "default" : null;
 }

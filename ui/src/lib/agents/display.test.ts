@@ -8,7 +8,12 @@ import {
   resolveAssistantTextAvatar,
   resolveChatAvatarRenderUrl,
 } from "../avatar.ts";
-import { buildAgentContext, formatBytes, resolveEffectiveModelFallbacks } from "./display.ts";
+import {
+  buildAgentContext,
+  formatBytes,
+  resolveEffectiveModelFallbacks,
+  resolveFallbackAvatarInitial,
+} from "./display.ts";
 
 describe("formatBytes", () => {
   it("preserves the Control UI byte-size display contract", () => {
@@ -64,6 +69,15 @@ describe("assistantAvatarFallbackUrl", () => {
   it("uses the bundled Molty png for assistant profile fallbacks", () => {
     expect(assistantAvatarFallbackUrl("/ui")).toBe("/ui/apple-touch-icon.png");
     expect(assistantAvatarFallbackUrl("")).toBe("/apple-touch-icon.png");
+  });
+});
+
+describe("resolveFallbackAvatarInitial", () => {
+  it("keeps flag and ZWJ emoji clusters intact", () => {
+    expect(resolveFallbackAvatarInitial("🇺🇸Team")).toBe("🇺🇸");
+    expect(resolveFallbackAvatarInitial("👨‍💻Dev")).toBe("👨‍💻");
+    expect(resolveFallbackAvatarInitial("alpha")).toBe("A");
+    expect(resolveFallbackAvatarInitial("   ")).toBe("?");
   });
 });
 
