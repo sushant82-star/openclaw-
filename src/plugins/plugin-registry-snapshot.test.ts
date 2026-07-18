@@ -1158,5 +1158,80 @@ describe("loadPluginRegistrySnapshotWithMetadata", () => {
     expect(result.source).toBe("derived");
     expectDiagnosticsContainCode(result.diagnostics, "persisted-registry-stale-source");
   });
+
+  it("treats legacy pre-code diagnostic as stale when source path is missing and no pluginId", () => {
+    // Upgrade path: older versions didn't write a `code` field into
+    // diagnostics_json. When a pre-code diagnostic has no pluginId and
+    // its source path no longer exists, it must be treated as stale so
+    // the persisted index is invalidated and Gateway can start up.
+    const tempRoot = makeTempDir();
+    const stateDir = path.join(tempRoot, "state");
+    const env = {
+      ...createHermeticEnv(tempRoot),
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      OPENCLAW_STATE_DIR: stateDir,
+    };
+    const config = {};
+    const missingSourcePath = path.join(tempRoot, "gone-plugin.js");
+    const index: InstalledPluginIndex = {
+      ...loadInstalledPluginIndex({ config, env, stateDir, installRecords: {} }),
+      diagnostics: [
+        {
+          level: "error",
+          message: "plugin path not found: missing source",
+          source: missingSourcePath,
+          // Deliberately omit code to simulate a legacy pre-code record.
+        } as InstalledPluginIndex["diagnostics"][number],
+      ],
+    };
+    writePersistedInstalledPluginIndexSync(index, { stateDir });
+
+    const result = loadPluginRegistrySnapshotWithMetadata({ config, env, stateDir });
+
+    expect(result.source).toBe("derived");
+    expectDiagnosticsContainCode(result.diagnostics, "persisted-registry-stale-source");
+  });
+
+  it("keeps legacy pre-code diagnostic valid when pluginId is present and source exists", () => {
+    // A pre-code diagnostic with a valid pluginId and an existing source
+    // path is not stale — it still has a live plugin anchoring it.
+    const tempRoot = makeTempDir();
+    const stateDir = path.join(tempRoot, "state");
+    const env = {
+      ...createHermeticEnv(tempRoot),
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      OPENCLAW_STATE_DIR: stateDir,
+    };
+    const config = {};
+    const existingSourceDir = path.join(tempRoot, "existing-plugin");
+    fs.mkdirSync(existingSourceDir, { recursive: true });
+    const existingSourcePath = path.join(existingSourceDir, "index.js");
+    fs.writeFileSync(existingSourcePath, "// plugin entry", "utf8");
+    const index: InstalledPluginIndex = {
+      ...loadInstalledPluginIndex({ config, env, stateDir, installRecords: {} }),
+      diagnostics: [
+        {
+          level: "warn",
+          message: "some pre-code diagnostic",
+          pluginId: "existing-plugin",
+          source: existingSourcePath,
+          // Deliberately omit code to simulate a legacy pre-code record.
+        } as InstalledPluginIndex["diagnostics"][number],
+      ],
+    };
+    writePersistedInstalledPluginIndexSync(index, { stateDir });
+
+    const existsBefore = fs.existsSync(existingSourcePath);
+    expect(existsBefore).toBe(true);
+
+    const result = loadPluginRegistrySnapshotWithMetadata({ config, env, stateDir });
+
+    // The legacy pre-code diagnostic with a valid pluginId and existing
+    // source should NOT trigger staleness.
+    const staleSourceCodes = result.diagnostics
+      .map((d) => d.code)
+      .filter((code) => code === "persisted-registry-stale-source");
+    expect(staleSourceCodes).toHaveLength(0);
+  });
 });
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
