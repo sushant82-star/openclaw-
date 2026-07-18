@@ -1076,6 +1076,112 @@ openclaw-chat-page {
   margin: 8px auto 14px;
 }
 
+.chat-run-error {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: calc(100% - 36px);
+  max-width: 48rem;
+  margin: 16px auto 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  color: var(--text);
+  font-size: var(--control-ui-text-md);
+  line-height: 1.45;
+  box-shadow: var(--shadow-sm);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.chat-run-error__summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.chat-run-error__icon {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  color: var(--muted);
+}
+
+.chat-run-error__icon svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.chat-run-error__content {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.chat-run-error__content code {
+  padding: 0.08em 0.3em;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--secondary) 72%, transparent);
+  font-family: var(--mono);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+:root[data-theme-mode="light"] .chat-run-error__content code {
+  background: color-mix(in srgb, var(--bg-muted) 72%, transparent);
+}
+
+.chat-run-error__details {
+  box-sizing: border-box;
+  width: 100%;
+  padding-left: 32px;
+}
+
+.chat-run-error__details summary {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  max-width: 100%;
+  min-height: 18px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.chat-run-error__details summary:hover {
+  color: var(--text);
+}
+
+.chat-run-error__details:not([open]) .chat-run-error__details-hide,
+.chat-run-error__details[open] .chat-run-error__details-show {
+  display: none;
+}
+
+.chat-run-error__details pre {
+  max-height: 18rem;
+  margin: 8px 0 2px;
+  padding: 0;
+  overflow: auto;
+  color: var(--muted);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: var(--control-ui-text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .task-suggestions {
   display: grid;
   gap: 8px;
@@ -1615,6 +1721,11 @@ openclaw-chat-page {
 
 .agent-chat__composer-combobox > textarea::placeholder {
   color: var(--muted);
+}
+
+.agent-chat__composer-combobox > textarea:placeholder-shown {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 @media (hover: none) and (pointer: coarse) {
@@ -3779,6 +3890,11 @@ openclaw-chat-page {
 }
 
 @media (max-width: 768px) {
+  .chat-run-error {
+    width: calc(100% - 8px);
+    margin: 16px 4px 0;
+  }
+
   .agent-chat__talk-options--settings .agent-chat__talk-options-primary,
   .agent-chat__talk-options--settings .agent-chat__talk-options-grid {
     grid-template-columns: minmax(0, 1fr);

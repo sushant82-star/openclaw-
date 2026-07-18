@@ -71,6 +71,26 @@ function isFileDrag(dataTransfer: DataTransfer | null): boolean {
   return Array.from(dataTransfer?.types ?? []).includes("Files");
 }
 
+function renderRunErrorSummary(summary: string): Array<string | TemplateResult> {
+  const parts: Array<string | TemplateResult> = [];
+  const inlineCodePattern = /`([^`\n]+)`/g;
+  let lastIndex = 0;
+
+  for (const match of summary.matchAll(inlineCodePattern)) {
+    const matchIndex = match.index;
+    if (matchIndex > lastIndex) {
+      parts.push(summary.slice(lastIndex, matchIndex));
+    }
+    parts.push(html`<code>${match[1]}</code>`);
+    lastIndex = matchIndex + match[0].length;
+  }
+
+  if (lastIndex < summary.length) {
+    parts.push(summary.slice(lastIndex));
+  }
+  return parts;
+}
+
 export type ChatProps = {
   transcript: ChatTranscriptController;
   paneId: string;
@@ -115,6 +135,7 @@ export type ChatProps = {
   canSend: boolean;
   disabledReason: string | null;
   error: string | null;
+  runError?: { summary: string } | null;
   sessions: SessionsListResult | null;
   /** Host context resolving global-alias session keys (scope=global fleets). */
   sessionHost?: UiSessionDefaultsHost | null;
@@ -553,7 +574,33 @@ export function renderChat(props: ChatProps) {
                 onExpand: () => props.onExpandPullRequests?.(),
                 onDismiss: (pullRequest) => props.onDismissPullRequest?.(pullRequest),
               })}
-              ${scrollToBottomButton} ${chatColumnFooter}
+              ${scrollToBottomButton}
+              ${props.runError
+                ? html`
+                    <div class="chat-run-error" role="alert">
+                      <div class="chat-run-error__summary">
+                        <span class="chat-run-error__icon" aria-hidden="true"
+                          >${icons.circleAlert}</span
+                        >
+                        <span class="chat-run-error__content"
+                          >${renderRunErrorSummary(props.runError.summary)}</span
+                        >
+                      </div>
+                      <details class="chat-run-error__details">
+                        <summary>
+                          <span class="chat-run-error__details-show"
+                            >${t("chat.actions.showErrorDetails")}</span
+                          >
+                          <span class="chat-run-error__details-hide"
+                            >${t("chat.actions.hideErrorDetails")}</span
+                          >
+                        </summary>
+                        <pre>${t("chat.actions.errorLogsCommand")}</pre>
+                      </details>
+                    </div>
+                  `
+                : nothing}
+              ${chatColumnFooter}
               ${renderSideChatPanel({
                 ...sideChatProps,
                 // Detached slash sends are refused while disconnected (see
