@@ -271,7 +271,8 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +4: gateway-backed harness question runner, claim/cancel helpers, and caller type.
       // Harvest: internal question runtime exports -2.
       // +1: ingress-effect-once factory.
-      8158,
+      // +11: host-observable AI safety taxonomy event and metadata types.
+      8169,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
