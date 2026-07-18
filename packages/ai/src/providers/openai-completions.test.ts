@@ -1631,7 +1631,11 @@ describe("openai-completions stop-reason tool-call guard", () => {
     const oversizeId = prefix + cat;
     expect(oversizeId.length).toBe(41);
 
-    let capturedMessages: Array<Record<string, unknown>> | undefined;
+    // Provide a mock response so the stream flows through
+    // client.chat.completions.create — proving the normalized
+    // tool-call ID reaches the actual API-call boundary.
+    mockChunksRef.chunks = [makeTextChunk("ok"), makeFinishChunk("stop")];
+
     const stream = streamOpenAICompletions(
       model,
       {
@@ -1663,23 +1667,25 @@ describe("openai-completions stop-reason tool-call guard", () => {
           },
         ],
       } as unknown as Context,
-      {
-        apiKey: "sk-test",
-        onPayload(payload) {
-          capturedMessages = (payload as { messages?: Array<Record<string, unknown>> }).messages;
-          throw new Error("stop before network");
-        },
-      },
+      { apiKey: "sk-test" },
     );
 
     const result = await stream.result();
+    // Stream must reach client.chat.completions.create, not bail out
+    // via an onPayload throw.
+    expect(result.stopReason).toBe("stop");
 
-    expect(result.stopReason).toBe("error");
+    // Inspect the actual params passed to client.chat.completions.create.
+    const payload = mockOpenAIOptionsRef.payloads[0] as {
+      messages?: Array<Record<string, unknown>>;
+    };
+    expect(payload).toBeDefined();
 
-    if (!capturedMessages) {
-      throw new Error("expected captured messages");
+    const messages = payload.messages;
+    expect(messages).toBeDefined();
+    if (!messages) {
+      throw new Error("expected messages in payload");
     }
-    const messages: Array<Record<string, unknown>> = capturedMessages;
 
     const toolMessage = messages.find((m) => m.role === "tool") as
       | { tool_call_id?: string }
