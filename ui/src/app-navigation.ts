@@ -24,7 +24,6 @@ export const SIDEBAR_NAV_ROUTES = [
   "sessions",
   "activity",
   "plugins",
-  "safety",
   "apps",
 ] as const satisfies readonly NavigationRouteId[];
 
@@ -184,17 +183,7 @@ export const SETTINGS_NAVIGATION_GROUPS = [
   },
   {
     labelKey: "nav.settingsGroupSystem",
-    routes: [
-      "infrastructure",
-      "nodes",
-      "worktrees",
-      "advanced",
-      "debug",
-      "logs",
-      "activity",
-      "safety",
-      "about",
-    ],
+    routes: ["infrastructure", "advanced", "debug", "logs", "safety", "about"],
   },
 ] as const satisfies readonly SettingsNavigationGroup[];
 
