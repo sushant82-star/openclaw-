@@ -15,7 +15,10 @@ import {
   validateAgentsListParams,
   validateAgentsUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { findOverlappingWorkspaceAgentIds } from "../../agents/agent-delete-safety.js";
+import {
+  findOverlappingWorkspaceAgentIds,
+  removeEmptyAgentParentDir,
+} from "../../agents/agent-delete-safety.js";
 import {
   listAgentIds,
   resolveAgentDir,
@@ -44,6 +47,7 @@ import {
   isWorkspaceSetupCompleted,
 } from "../../agents/workspace.js";
 import { applyAgentConfig } from "../../commands/agents.config.js";
+import { resolveStateDir } from "../../config/paths.js";
 import {
   purgeAgentSessionStoreEntries,
   resolveSessionTranscriptsDirForAgent,
@@ -794,6 +798,19 @@ export const agentsHandlers: GatewayRequestHandlers = {
         [deleteResult.agentDir, deleteResult.sessionsDir].map(removeAgentPath),
       );
       stateOutcomes.forEach(recordOutcome);
+
+      // After removing agent/ and sessions/ subdirectories, atomically remove
+      // the now-empty canonical parent directory so no stale agent folder
+      // remains on disk. Only the default <stateDir>/agents/<agentId> root
+      // is eligible; custom agentDir paths are preserved to avoid data loss.
+      // rmdir is atomic — a same-id recreation that populates the directory
+      // between subdirectory cleanup and parent removal causes ENOTEMPTY and
+      // the directory is kept.
+      await removeEmptyAgentParentDir({
+        agentDir: deleteResult.agentDir,
+        agentId,
+        stateDir: resolveStateDir(),
+      });
     }
 
     respond(
