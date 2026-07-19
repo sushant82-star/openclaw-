@@ -270,7 +270,7 @@ export async function executeJobCoreWithTimeout(
     return createOperatorCancellationOutcome();
   }
   const releaseCronTaskRun =
-    job.sessionTarget !== "main"
+    job.sessionTarget !== "main" || job.payload.kind === "script"
       ? registerActiveCronTaskRun({
           runId: opts?.runId ?? `cron-active:${job.id}`,
           controller: runAbortController,
@@ -2857,6 +2857,12 @@ async function executeScriptCronJob(
       status: "error" as const,
       error: "cron script payload returned nextCheck, but this job has no pacing bounds",
     };
+  }
+
+  // A stale script run (aborted via cancellation handle or restart generation
+  // advance) must not emit notify/wake side effects into the live gateway.
+  if (abortSignal?.aborted) {
+    return { status: "skipped" as const, error: "cron script job was cancelled" };
   }
 
   const notify = result.notify?.trim() ? result.notify : undefined;
