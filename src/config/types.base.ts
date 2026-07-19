@@ -219,7 +219,7 @@ export type SessionConfig = {
   scope?: SessionScope;
   /** DM session scoping (default: "main"). */
   dmScope?: DmScope;
-  /** Map platform-prefixed identities (e.g. "telegram:123") to canonical DM peers. */
+  /** Map platform-prefixed identities to canonical DM peers. Canonical labels cannot start with @. */
   identityLinks?: Record<string, string[]>;
   resetTriggers?: string[];
   idleMinutes?: number;

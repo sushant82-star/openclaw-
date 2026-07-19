@@ -56,8 +56,17 @@ visible to Bob.
 <Tip>
 If the same person contacts you from multiple channels, use
 `session.identityLinks` to map their identities to one canonical peer id so
-they share a session.
+they share a session. Canonical labels cannot start with `@`; that prefix is
+reserved for native user IDs such as Matrix MXIDs.
 </Tip>
+
+<Warning>
+`per-peer` keys are channel-agnostic by design, so peer ids that differ only by
+case always resolve to one session. On channels with opaque, case-sensitive user
+ids (Matrix MXIDs), two case-distinct users therefore share one DM session under
+`per-peer`. Use `per-channel-peer` or `per-account-channel-peer`, which keep such
+ids distinct.
+</Warning>
 
 ### Dock linked channels
 
