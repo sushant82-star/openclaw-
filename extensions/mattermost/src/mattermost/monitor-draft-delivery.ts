@@ -44,6 +44,22 @@ export async function deliverMattermostReplyWithDraftPreview(
     return;
   }
 
+  // Tool-error warnings that arrive after the assistant reply was already
+  // finalized via the preview post must not clear the draft. Deliver them as
+  // standalone messages while preserving the visible assistant reply.
+  // When the preview was NOT yet finalized (error arrived before any assistant
+  // reply), let the normal draft path clean up the error-only draft post.
+  if (params.payload.isError && params.previewState.finalizedViaPreviewPost) {
+    await deliverWithFinalizableLivePreviewAdapter({
+      kind: params.info.kind,
+      payload: params.payload,
+      deliverNormally: async (payload) => {
+        await params.deliverPayload(payload);
+      },
+    });
+    return;
+  }
+
   await deliverWithFinalizableLivePreviewAdapter({
     kind: params.info.kind,
     payload: params.payload,
