@@ -32,9 +32,45 @@ function normalizeLegacyUpdatedAt(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : Date.now();
 }
 
-async function readLegacyToggleEntries(filePath: string): Promise<ActiveMemoryToggleEntry[]> {
+// Legacy toggle state is a single-session JSON file — cap at 10 MiB.
+const MAX_LEGACY_TOGGLE_FILE_BYTES = 10 * 1024 * 1024;
+
+async function readLegacyFileSafely(filePath: string): Promise<string> {
+  const file = await fs.open(filePath, "r");
   try {
-    const parsed = JSON.parse(await fs.readFile(filePath, "utf8")) as unknown;
+    const stat = await file.stat();
+    if (!stat.isFile()) {
+      throw new Error(`not a regular file: ${filePath}`);
+    }
+    if (stat.size > MAX_LEGACY_TOGGLE_FILE_BYTES) {
+      throw new Error(
+        `file too large: ${stat.size} bytes exceeds ${MAX_LEGACY_TOGGLE_FILE_BYTES} bytes: ${filePath}`,
+      );
+    }
+    // Bind the descriptor read to the validated size so a concurrent writer
+    // cannot grow the file after validation and exceed the migration cap.
+    const size = stat.size;
+    const buffer = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const { bytesRead } = await file.read(buffer, offset, size - offset, offset);
+      if (bytesRead === 0) {
+        break;
+      }
+      offset += bytesRead;
+    }
+    return buffer.toString("utf8", 0, offset);
+  } finally {
+    await file.close();
+  }
+}
+
+async function readLegacyToggleEntries(
+  filePath: string,
+  warnings: string[],
+): Promise<ActiveMemoryToggleEntry[]> {
+  try {
+    const parsed = JSON.parse(await readLegacyFileSafely(filePath)) as unknown;
     if (!parsed || typeof parsed !== "object") {
       return [];
     }
@@ -54,7 +90,13 @@ async function readLegacyToggleEntries(filePath: string): Promise<ActiveMemoryTo
       entries.push({ sessionKey, disabled: true, updatedAt });
     }
     return entries;
-  } catch {
+  } catch (err) {
+    // ENOENT and invalid JSON are expected when there is no legacy state.
+    // Oversized files are reported as a warning so the user knows their
+    // existing state was not migrated.
+    if (err instanceof Error && err.message.includes("file too large")) {
+      warnings.push(err.message);
+    }
     return [];
   }
 }
@@ -66,8 +108,12 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
     label: "Active Memory session toggles",
     async detectLegacyState(params) {
       const filePath = resolveToggleStatePath(params.stateDir);
-      const entries = await readLegacyToggleEntries(filePath);
+      const warnings: string[] = [];
+      const entries = await readLegacyToggleEntries(filePath, warnings);
       if (entries.length === 0) {
+        if (warnings.length > 0) {
+          return { preview: warnings };
+        }
         return null;
       }
       return {
@@ -80,7 +126,7 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
       const changes: string[] = [];
       const warnings: string[] = [];
       const filePath = resolveToggleStatePath(params.stateDir);
-      const entries = await readLegacyToggleEntries(filePath);
+      const entries = await readLegacyToggleEntries(filePath, warnings);
       if (entries.length === 0) {
         return { changes, warnings };
       }

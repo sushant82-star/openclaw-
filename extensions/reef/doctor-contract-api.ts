@@ -81,6 +81,40 @@ type ReefLegacyRegistrationSource =
       label: string;
     };
 
+// Legacy Reef state files are small JSON config blobs — cap at 10 MiB to
+// prevent OOM on corrupted or artificially inflated migration sources.
+const MAX_LEGACY_REEF_FILE_BYTES = 10 * 1024 * 1024;
+
+async function readLegacyReefFileSafely(filePath: string): Promise<string> {
+  const file = await fs.open(filePath, "r");
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) {
+      throw new Error(`not a regular file: ${filePath}`);
+    }
+    if (stat.size > MAX_LEGACY_REEF_FILE_BYTES) {
+      throw new Error(
+        `file too large: ${stat.size} bytes exceeds ${MAX_LEGACY_REEF_FILE_BYTES} bytes: ${filePath}`,
+      );
+    }
+    // Bind the descriptor read to the validated size so a concurrent writer
+    // cannot grow the file after validation and exceed the migration cap.
+    const size = stat.size;
+    const buffer = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const { bytesRead } = await file.read(buffer, offset, size - offset, offset);
+      if (bytesRead === 0) {
+        break;
+      }
+      offset += bytesRead;
+    }
+    return buffer.toString("utf8", 0, offset);
+  } finally {
+    await file.close();
+  }
+}
+
 const REEF_LEGACY_REGISTRATION_SOURCES: ReefLegacyRegistrationSource[] = [
   {
     filename: "identity.json",
@@ -290,7 +324,7 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
       });
       let keys: ReefKeys;
       try {
-        keys = parseReefKeys(JSON.parse(await fs.readFile(filePath, "utf8")) as unknown);
+        keys = parseReefKeys(JSON.parse(await readLegacyReefFileSafely(filePath)) as unknown);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           return { changes, warnings };
@@ -418,9 +452,13 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
         }
         let legacy: ReefIdentityBinding | ReefSetupSession | undefined;
         try {
-          legacy = source.parse(JSON.parse(await fs.readFile(filePath, "utf8")) as unknown);
-        } catch {
-          // The structural validation below owns the fail-closed warning.
+          legacy = source.parse(JSON.parse(await readLegacyReefFileSafely(filePath)) as unknown);
+        } catch (err) {
+          // The structural validation below owns the fail-closed warning, but
+          // oversized-file errors get a descriptive message instead of "invalid JSON".
+          if (err instanceof Error && err.message.includes("file too large")) {
+            warnings.push(err.message);
+          }
         }
         if (!legacy) {
           warnings.push(`Failed importing ${source.label}: invalid JSON; left source in place`);
