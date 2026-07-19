@@ -2469,7 +2469,12 @@ const SESSIONS_LIST_YIELD_BATCH_SIZE = 10;
 const SESSIONS_LIST_DEFAULT_LIMIT = 100;
 // Callers (including the shipped sessions_list agent tool) pass limit through
 // with only a lower bound, so pathological values would force a full store
-// scan and row materialization; clamp to a bounded window.
+// scan and row materialization; clamp to a bounded window. Matches the
+// established gateway list-cap family: sessions-history-http.ts
+// MAX_SESSION_HISTORY_LIMIT (1000, same session domain) and
+// server-plugins.ts PLUGIN_SUBAGENT_SESSION_MESSAGES_MAX_LIMIT (1000).
+// Clamped responses keep hasMore/nextOffset accurate so paginating callers
+// observe a valid first page, not an error.
 const SESSIONS_LIST_MAX_LIMIT = 1000;
 
 type SessionEntrySelection = {

@@ -907,11 +907,25 @@ test("sessions.list caps pathological limit values", async () => {
     count: number;
     totalCount: number;
     limitApplied?: number;
+    hasMore: boolean;
+    nextOffset: number | null;
   }>("sessions.list", { limit: 1e12 });
   expect(listed.ok).toBe(true);
   expect(listed.payload?.limitApplied).toBe(1000);
   expect(listed.payload?.count).toBe(1000);
   expect(listed.payload?.totalCount).toBe(1001);
+  // Clamped requests stay paginatable: the response signals truncation and
+  // nextOffset continues into the unreturned remainder.
+  expect(listed.payload?.hasMore).toBe(true);
+  expect(listed.payload?.nextOffset).toBe(1000);
+
+  const continued = await directSessionHandlerReq<{
+    count: number;
+    hasMore: boolean;
+  }>("sessions.list", { limit: 1e12, offset: listed.payload?.nextOffset ?? 0 });
+  expect(continued.ok).toBe(true);
+  expect(continued.payload?.count).toBe(1);
+  expect(continued.payload?.hasMore).toBe(false);
 });
 
 test("archiving a session disables cron jobs bound to it", async () => {
