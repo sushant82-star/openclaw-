@@ -342,19 +342,37 @@ function resolveFullyCoveredLegacyStorePaths(
   return covered;
 }
 
+// Legacy session store files are JSON-serialized maps of session records.
+// Most stores are under 10 MiB; cap at 50 MiB to prevent OOM on corrupted files.
+const MAX_LEGACY_SESSION_STORE_BYTES = 50 * 1024 * 1024;
+
 function readLegacySessionRecords(
   target: SessionStoreTarget,
   issues: DoctorSessionSqliteIssue[],
   options: { allowMissingStore?: boolean } = {},
 ): LegacySessionRecord[] {
-  let parsed: unknown;
+  // Open a file descriptor first, then stat and read through it to eliminate
+  // the TOCTOU race where a file can change between size validation and read.
+  let fd: number | undefined;
   try {
-    parsed = JSON.parse(fs.readFileSync(target.storePath, "utf-8"));
+    fd = fs.openSync(target.storePath, "r");
   } catch (err) {
-    if (
-      options.allowMissingStore === true &&
-      (err as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
-    ) {
+    const nodeErr = err as NodeJS.ErrnoException;
+    if (options.allowMissingStore === true && nodeErr.code === "ENOENT") {
+      // Check the parent to distinguish genuine missing stores from corrupt paths.
+      let parentStat: fs.Stats | undefined;
+      try {
+        parentStat = fs.statSync(path.dirname(target.storePath));
+      } catch {
+        // Parent is also inaccessible — treat as store_unreadable.
+      }
+      if (parentStat && !parentStat.isDirectory()) {
+        issues.push({
+          code: "store_unreadable",
+          message: `${target.storePath}: parent path is not a directory`,
+        });
+        return [];
+      }
       return [];
     }
     issues.push({
@@ -363,32 +381,72 @@ function readLegacySessionRecords(
     });
     return [];
   }
-  if (!isRecord(parsed)) {
-    issues.push({
-      code: "store_not_object",
-      message: `${target.storePath} does not contain an object session store.`,
-    });
-    return [];
-  }
-  const records: LegacySessionRecord[] = [];
-  for (const [sessionKey, value] of Object.entries(parsed)) {
-    if (!isSessionEntry(value)) {
+
+  try {
+    const storeStat = fs.fstatSync(fd);
+    if (!storeStat.isFile()) {
       issues.push({
-        code: "entry_invalid",
-        message: "Session entry is missing a valid sessionId.",
-        sessionKey,
+        code: "store_unreadable",
+        message: `${target.storePath}: not a regular file`,
       });
-      continue;
+      return [];
     }
-    records.push({
-      // Import is the migration boundary: repair legacy delivery/route shapes
-      // here because the SQLite runtime read path assumes canonical entries.
-      entry: normalizeSessionEntryDelivery(value),
-      sessionKey,
-      transcriptPath: resolveLegacyTranscriptPath(target, value),
-    });
+    if (storeStat.size > MAX_LEGACY_SESSION_STORE_BYTES) {
+      issues.push({
+        code: "store_unreadable",
+        message: `${target.storePath}: file too large (${storeStat.size} bytes, max ${MAX_LEGACY_SESSION_STORE_BYTES})`,
+      });
+      return [];
+    }
+
+    let parsed: unknown;
+    try {
+      // Read at most the validated byte count through the opened descriptor
+      // so same-inode growth after fstat cannot bypass the size cap.
+      const buf = Buffer.alloc(storeStat.size);
+      let totalBytes = 0;
+      while (totalBytes < storeStat.size) {
+        const bytesRead = fs.readSync(fd, buf, totalBytes, storeStat.size - totalBytes, totalBytes);
+        if (bytesRead === 0) break;
+        totalBytes += bytesRead;
+      }
+      parsed = JSON.parse(buf.subarray(0, totalBytes).toString("utf-8"));
+    } catch (err) {
+      issues.push({
+        code: "store_unreadable",
+        message: `${target.storePath}: ${String(err)}`,
+      });
+      return [];
+    }
+    if (!isRecord(parsed)) {
+      issues.push({
+        code: "store_not_object",
+        message: `${target.storePath} does not contain an object session store.`,
+      });
+      return [];
+    }
+    const records: LegacySessionRecord[] = [];
+    for (const [sessionKey, value] of Object.entries(parsed)) {
+      if (!isSessionEntry(value)) {
+        issues.push({
+          code: "entry_invalid",
+          message: "Session entry is missing a valid sessionId.",
+          sessionKey,
+        });
+        continue;
+      }
+      records.push({
+        // Import is the migration boundary: repair legacy delivery/route shapes
+        // here because the SQLite runtime read path assumes canonical entries.
+        entry: normalizeSessionEntryDelivery(value),
+        sessionKey,
+        transcriptPath: resolveLegacyTranscriptPath(target, value),
+      });
+    }
+    return records;
+  } finally {
+    fs.closeSync(fd);
   }
-  return records;
 }
 
 function isLegacySessionRecordOwnedByTarget(
