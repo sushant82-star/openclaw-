@@ -1960,10 +1960,7 @@ describe("agentCliCommand", () => {
       callGateway.mockRejectedValue(createGatewayTimeoutError());
       mockLocalAgentReply();
 
-      await agentCliCommand(
-        { message: "hi", sessionKey: "agent:ops:incident-42" },
-        runtime,
-      );
+      await agentCliCommand({ message: "hi", sessionKey: "agent:ops:incident-42" }, runtime);
 
       expect(agentCommand).toHaveBeenCalledTimes(1);
       const fallbackOpts = requireFirstCallArg(agentCommand, "embedded agent") as {
@@ -1981,10 +1978,7 @@ describe("agentCliCommand", () => {
         callGateway.mockRejectedValue(createGatewayTimeoutError());
         mockLocalAgentReply();
 
-        await agentCliCommand(
-          { message: "hi", sessionKey: "incident-42" },
-          runtime,
-        );
+        await agentCliCommand({ message: "hi", sessionKey: "incident-42" }, runtime);
 
         expect(agentCommand).toHaveBeenCalledTimes(1);
         const fallbackOpts = requireFirstCallArg(agentCommand, "embedded agent") as {
@@ -2005,10 +1999,7 @@ describe("agentCliCommand", () => {
         callGateway.mockRejectedValue(createGatewayTimeoutError());
         mockLocalAgentReply();
 
-        await agentCliCommand(
-          { message: "hi", sessionKey: "global" },
-          runtime,
-        );
+        await agentCliCommand({ message: "hi", sessionKey: "global" }, runtime);
 
         expect(agentCommand).toHaveBeenCalledTimes(1);
         const fallbackOpts = requireFirstCallArg(agentCommand, "embedded agent") as {
@@ -2078,10 +2069,7 @@ describe("agentCliCommand", () => {
         } as unknown as Awaited<ReturnType<typeof AgentCommand>>;
       });
 
-      const result = await agentCliCommand(
-        { message: "hi", to: "+1555", json: true },
-        jsonRuntime,
-      );
+      const result = await agentCliCommand({ message: "hi", to: "+1555", json: true }, jsonRuntime);
 
       expect(agentCommand).toHaveBeenCalledTimes(1);
       const fallbackOpts = requireRecord(
