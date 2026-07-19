@@ -1519,10 +1519,10 @@ describe("agentCliCommand", () => {
     });
   });
 
-  it("exits for embedded fallback runs that resolve after SIGTERM aborts them", async () => {
+  it("exits for automatic embedded fallback runs that resolve after SIGTERM aborts them", async () => {
     await withTempStore(async () => {
       const signals = createSignalProcess();
-      callGateway.mockRejectedValueOnce(createGatewayClosedError());
+      callGateway.mockRejectedValue(createGatewayClosedError());
       let resolveFallback: ((value: Awaited<ReturnType<typeof AgentCommand>>) => void) | undefined;
       agentCommand.mockImplementationOnce(async (_opts: { abortSignal?: AbortSignal }) => {
         return await new Promise((resolve) => {
@@ -1541,7 +1541,7 @@ describe("agentCliCommand", () => {
       } as unknown as Awaited<ReturnType<typeof AgentCommand>>);
 
       await expect(run).resolves.toBeUndefined();
-      expect(callGateway).toHaveBeenCalledTimes(1);
+      expect(callGateway).toHaveBeenCalledTimes(3);
       expect(runtime.exit).toHaveBeenCalledWith(143);
     });
   });
@@ -1714,38 +1714,134 @@ describe("agentCliCommand", () => {
     });
   });
 
-  it("falls back to embedded agent when gateway fails", async () => {
+  it("falls back automatically when an uncertain gateway run cannot be recovered", async () => {
     await withTempStore(async () => {
       callGateway.mockRejectedValue(createGatewayClosedError());
       mockLocalAgentReply();
 
       await agentCliCommand({ message: "hi", to: "+1555" }, runtime);
 
-      expect(callGateway).toHaveBeenCalledTimes(1);
-      expect(agentCommand).toHaveBeenCalledTimes(1);
-      const fallbackOpts = requireRecord(
-        requireFirstCallArg(agentCommand, "embedded agent"),
-        "embedded agent options",
-      );
-      const resultMetaOverrides = requireRecord(
-        fallbackOpts.resultMetaOverrides,
-        "fallback metadata",
-      );
-      expect(resultMetaOverrides.transport).toBe("embedded");
-      expect(resultMetaOverrides.fallbackFrom).toBe("gateway");
-      expect(resultMetaOverrides.fallbackReason).toBe("gateway_closed");
-      expect(
-        mockMessages(runtime.error).some((message) =>
-          message.includes(
-            "Gateway agent connection closed; running embedded agent with fresh session",
-          ),
-        ),
-      ).toBe(true);
-      expect(runtime.log).toHaveBeenCalledWith("local");
+      expect(callGateway).toHaveBeenCalledTimes(3);
+      expect(agentCommand).toHaveBeenCalledOnce();
     });
   });
 
-  it("retries transient normal gateway closes before embedded fallback", async () => {
+  it("recovers the original terminal response after an accepted run disconnects", async () => {
+    await withTempStore(async () => {
+      callGateway
+        .mockImplementationOnce(async (requestValue: unknown) => {
+          const request = requireRecord(requestValue, "gateway request");
+          const onAccepted = request.onAccepted as ((payload: unknown) => void) | undefined;
+          onAccepted?.({
+            status: "accepted",
+            runId: "accepted-run",
+            sessionKey: "agent:main:incident-42",
+          });
+          throw createGatewayClosedError();
+        })
+        .mockResolvedValueOnce({ runId: "accepted-run", status: "ok" })
+        .mockResolvedValueOnce({
+          runId: "accepted-run",
+          status: "ok",
+          result: { payloads: [{ text: "original result" }] },
+        });
+
+      await agentCliCommand(
+        { message: "hi", sessionKey: "agent:main:incident-42", runId: "accepted-run" },
+        runtime,
+      );
+
+      expect(callGateway).toHaveBeenCalledTimes(3);
+      expect(callGateway.mock.calls[1]?.[0]).toMatchObject({
+        method: "agent.wait",
+        params: { runId: "accepted-run" },
+      });
+      expect(callGateway.mock.calls[2]?.[0]).toMatchObject({
+        method: "agent",
+        params: { idempotencyKey: "accepted-run", replayOnly: true },
+      });
+      expect(agentCommand).not.toHaveBeenCalled();
+      expect(runtime.log).toHaveBeenCalledWith("original result");
+    });
+  });
+
+  it("surfaces a recovered terminal failure without rerunning it", async () => {
+    await withTempStore(async () => {
+      callGateway.mockRejectedValueOnce(createGatewayClosedError()).mockResolvedValueOnce({
+        runId: "idem-1",
+        status: "error",
+        error: "original provider failure",
+      });
+
+      await expect(agentCliCommand({ message: "hi", to: "+1555" }, runtime)).rejects.toThrow(
+        "original provider failure",
+      );
+
+      expect(callGateway).toHaveBeenCalledTimes(2);
+      expect(agentCommand).not.toHaveBeenCalled();
+    });
+  });
+
+  it("recovers when a handshake retry finds the original run in flight", async () => {
+    vi.useFakeTimers();
+    try {
+      await withTempStore(async () => {
+        callGateway
+          .mockRejectedValueOnce(createGatewayNormalCloseError())
+          .mockResolvedValueOnce({ runId: "idem-1", status: "in_flight" })
+          .mockResolvedValueOnce({ runId: "idem-1", status: "ok" })
+          .mockResolvedValueOnce({
+            runId: "idem-1",
+            status: "ok",
+            result: { payloads: [{ text: "original result" }] },
+          });
+
+        const command = agentCliCommand({ message: "hi", to: "+1555" }, runtime);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await command;
+
+        expect(callGateway).toHaveBeenCalledTimes(4);
+        expect(callGateway.mock.calls[2]?.[0]).toMatchObject({
+          method: "agent.wait",
+          params: { runId: "idem-1" },
+        });
+        expect(callGateway.mock.calls[3]?.[0]).toMatchObject({
+          method: "agent",
+          params: { idempotencyKey: "idem-1", replayOnly: true },
+        });
+        expect(agentCommand).not.toHaveBeenCalled();
+        expect(runtime.log).toHaveBeenCalledWith("original result");
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back when the replay request itself fails", async () => {
+    await withTempStore(async () => {
+      const replayUnsupported = Object.assign(new Error("invalid agent params"), {
+        name: "GatewayClientRequestError",
+        gatewayCode: "INVALID_REQUEST",
+      });
+      callGateway
+        .mockRejectedValueOnce(createGatewayClosedError())
+        .mockResolvedValueOnce({ runId: "idem-1", status: "ok" })
+        .mockRejectedValueOnce(replayUnsupported);
+      mockLocalAgentReply();
+
+      await agentCliCommand({ message: "hi", to: "+1555" }, runtime);
+
+      expect(callGateway).toHaveBeenCalledTimes(3);
+      expect(agentCommand).toHaveBeenCalledOnce();
+      expect(
+        mockMessages(runtime.error).some((message) =>
+          message.includes("EMBEDDED FALLBACK: Gateway agent connection closed"),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it("retries transient normal gateway closes before recovery", async () => {
     vi.useFakeTimers();
     try {
       await withTempStore(async () => {
@@ -1784,7 +1880,7 @@ describe("agentCliCommand", () => {
     }
   });
 
-  it("uses a fresh embedded session when an accepted gateway turn closes abnormally", async () => {
+  it("uses a fresh embedded session after recovery cannot determine the outcome", async () => {
     await withTempStore(async () => {
       callGateway.mockImplementationOnce(async (requestValue: unknown) => {
         const request = requireRecord(requestValue, "gateway request");
@@ -1796,11 +1892,19 @@ describe("agentCliCommand", () => {
         });
         throw createGatewayClosedError();
       });
+      callGateway.mockRejectedValue(createGatewayClosedError());
       mockLocalAgentReply();
 
-      await agentCliCommand({ message: "hi", sessionKey: "agent:main:incident-42" }, runtime);
+      await agentCliCommand(
+        {
+          message: "hi",
+          sessionKey: "agent:main:incident-42",
+          deliver: true,
+        },
+        runtime,
+      );
 
-      expect(callGateway).toHaveBeenCalledTimes(1);
+      expect(callGateway).toHaveBeenCalledTimes(3);
       expect(agentCommand).toHaveBeenCalledTimes(1);
       const fallbackOpts = requireRecord(
         requireFirstCallArg(agentCommand, "embedded agent"),
@@ -1812,6 +1916,7 @@ describe("agentCliCommand", () => {
       expect(fallbackSessionKey).toBe(`agent:main:explicit:${fallbackSessionId}`);
       expect(fallbackSessionKey).not.toBe("agent:main:incident-42");
       expect(fallbackOpts.runId).toBe(fallbackSessionId);
+      expect(fallbackOpts.deliver).toBe(true);
       expect(fallbackOpts.resultMetaOverrides).toMatchObject({
         transport: "embedded",
         fallbackFrom: "gateway",
@@ -1830,7 +1935,7 @@ describe("agentCliCommand", () => {
 
       await agentCliCommand({ message: "hi", sessionKey }, runtime);
 
-      expect(callGateway).toHaveBeenCalledOnce();
+      expect(callGateway).toHaveBeenCalledTimes(3);
       expect(agentCommand).toHaveBeenCalledOnce();
       const fallbackOpts = requireRecord(
         requireFirstCallArg(agentCommand, "embedded agent"),
@@ -1877,7 +1982,7 @@ describe("agentCliCommand", () => {
         runtime,
       );
 
-      expect(callGateway).toHaveBeenCalledTimes(1);
+      expect(callGateway).toHaveBeenCalledTimes(3);
       expect(agentCommand).toHaveBeenCalledTimes(1);
       const fallbackOpts = requireRecord(
         requireFirstCallArg(agentCommand, "embedded agent"),
@@ -1990,7 +2095,7 @@ describe("agentCliCommand", () => {
     });
   });
 
-  it("passes fallback metadata into JSON embedded fallback output", async () => {
+  it("passes rerun metadata into JSON embedded output", async () => {
     await withTempStore(async () => {
       callGateway.mockRejectedValue(createGatewayClosedError());
       agentCommand.mockImplementationOnce(async (opts, rt) => {
@@ -2197,7 +2302,7 @@ describe("agentCliCommand", () => {
     });
   });
 
-  it("forces bundle MCP cleanup on embedded fallback", async () => {
+  it("forces bundle MCP cleanup on automatic embedded fallback", async () => {
     await withTempStore(async () => {
       callGateway.mockRejectedValue(createGatewayClosedError());
       mockLocalAgentReply();

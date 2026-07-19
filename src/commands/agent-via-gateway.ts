@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-// Gateway-first agent CLI implementation with embedded fallback for local/runtime failures.
+// Gateway-first agent CLI implementation with recovery before embedded fallback.
 import fs from "node:fs/promises";
 import { TextDecoder } from "node:util";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
@@ -56,6 +56,7 @@ type GatewayAgentResponse = {
   runId?: string;
   status?: string;
   summary?: string;
+  error?: string;
   result?: AgentGatewayResult;
   deliveryStatus?: unknown;
 };
@@ -316,6 +317,25 @@ function isGatewayAgentTimeoutError(err: unknown): boolean {
     return err.kind === "timeout";
   }
   return err instanceof Error && err.message.includes("gateway request timeout for agent");
+}
+
+class GatewayAgentOutcomeUnknownError extends Error {
+  readonly fallbackReason: "gateway_timeout" | "gateway_closed";
+  readonly runId: string;
+
+  constructor(params: {
+    cause: unknown;
+    fallbackReason: "gateway_timeout" | "gateway_closed";
+    runId: string;
+  }) {
+    super(
+      `Gateway run ${params.runId} could not be recovered after the connection became uncertain. Its outcome remains unknown.`,
+      { cause: params.cause },
+    );
+    this.name = "GatewayAgentOutcomeUnknownError";
+    this.fallbackReason = params.fallbackReason;
+    this.runId = params.runId;
+  }
 }
 
 function isCompactControlCommand(message: string): boolean {
@@ -716,6 +736,8 @@ async function agentViaGatewayCommand(
   opts: AgentDispatchOpts,
   runtime: RuntimeEnv,
   signalBridge: ReturnType<typeof createAgentCliSignalBridge>,
+  recoverTransientClose: boolean,
+  recoverInFlightResponse: boolean,
 ) {
   protectJsonStdout(opts);
   const body = opts.message;
@@ -742,6 +764,7 @@ async function agentViaGatewayCommand(
   }
   const timeoutSeconds = parseTimeoutSeconds({ cfg, timeout: opts.timeout });
   const gatewayTimeoutMs = resolveGatewayAgentTimeoutMs(timeoutSeconds);
+  const gatewayDeadlineMs = Date.now() + gatewayTimeoutMs;
   const channel = normalizeMessageChannel(opts.channel);
   const deferExplicitRecipientSession = Boolean(
     !explicitSessionKey &&
@@ -794,6 +817,26 @@ async function agentViaGatewayCommand(
   let activeConnectionAbortAttempted = false;
   let activeConnectionAbortSucceeded = false;
   let response: GatewayAgentResponse | undefined;
+  const agentParams = {
+    message: body,
+    agentId,
+    model: modelOverride,
+    to: opts.to,
+    replyTo: opts.replyTo,
+    sessionId: opts.sessionId,
+    sessionKey,
+    thinking: opts.thinking,
+    deliver: Boolean(opts.deliver),
+    channel,
+    replyChannel: opts.replyChannel,
+    replyAccountId: opts.replyAccount,
+    bestEffortDeliver: opts.bestEffortDeliver,
+    timeout: timeoutSeconds,
+    lane: opts.lane,
+    extraSystemPrompt: opts.extraSystemPrompt,
+    cleanupBundleMcpOnRunEnd: true,
+    idempotencyKey,
+  };
   const dispatchGatewayAgentCall = async (activeCfg: OpenClawConfig) =>
     await withProgress(
       {
@@ -804,26 +847,7 @@ async function agentViaGatewayCommand(
       async () =>
         await callGateway({
           method: "agent",
-          params: {
-            message: body,
-            agentId,
-            model: modelOverride,
-            to: opts.to,
-            replyTo: opts.replyTo,
-            sessionId: opts.sessionId,
-            sessionKey,
-            thinking: opts.thinking,
-            deliver: Boolean(opts.deliver),
-            channel,
-            replyChannel: opts.replyChannel,
-            replyAccountId: opts.replyAccount,
-            bestEffortDeliver: opts.bestEffortDeliver,
-            timeout: timeoutSeconds,
-            lane: opts.lane,
-            extraSystemPrompt: opts.extraSystemPrompt,
-            cleanupBundleMcpOnRunEnd: true,
-            idempotencyKey,
-          },
+          params: agentParams,
           expectFinal: true,
           timeoutMs: gatewayTimeoutMs,
           config: activeCfg,
@@ -848,11 +872,78 @@ async function agentViaGatewayCommand(
         }),
     );
 
+  const recoverOriginalRun = async (
+    fallbackReason: "gateway_timeout" | "gateway_closed",
+  ): Promise<GatewayAgentResponse> => {
+    const runId = acceptedRunId ?? idempotencyKey;
+    const remainingMs = Math.max(0, gatewayDeadlineMs - Date.now());
+    runtime.error?.(
+      `Gateway connection became uncertain; waiting for original run ${runId} before considering fallback.`,
+    );
+    let waitResponse: GatewayAgentResponse | undefined;
+    try {
+      waitResponse = await callGateway<GatewayAgentResponse>({
+        method: "agent.wait",
+        params: { runId, timeoutMs: remainingMs },
+        timeoutMs: resolveTimerTimeoutMs(remainingMs + 10_000, 10_000, 10_000),
+        config: cfg,
+        signal: signalBridge.signal,
+        ...gatewayIdentity,
+      });
+    } catch (waitError) {
+      if (isAbortError(waitError)) {
+        throw waitError;
+      }
+      if (signalBridge.signal.aborted) {
+        throw createAbortError("gateway agent recovery aborted");
+      }
+    }
+    if (waitResponse?.status === "error") {
+      throw new Error(waitResponse.error?.trim() || `Gateway run ${runId} failed.`);
+    }
+    let replay: GatewayAgentResponse;
+    try {
+      replay = await callGateway<GatewayAgentResponse>({
+        method: "agent",
+        params: { ...agentParams, replayOnly: true },
+        expectFinal: true,
+        timeoutMs: 10_000,
+        config: cfg,
+        signal: signalBridge.signal,
+        ...gatewayIdentity,
+      });
+    } catch (replayError) {
+      if (isAbortError(replayError)) {
+        throw replayError;
+      }
+      if (signalBridge.signal.aborted) {
+        throw createAbortError("gateway agent recovery aborted");
+      }
+      throw new GatewayAgentOutcomeUnknownError({
+        cause: replayError,
+        fallbackReason,
+        runId,
+      });
+    }
+    if (!isInFlightGatewayAgentResponse(replay)) {
+      runtime.error?.(`Recovered terminal result for original Gateway run ${runId}.`);
+      return replay;
+    }
+    throw new GatewayAgentOutcomeUnknownError({
+      cause: new Error(`Gateway run ${runId} is still in flight after recovery wait.`),
+      fallbackReason,
+      runId,
+    });
+  };
+
   let shellEnvFallbackRetriesRemaining = 1;
   const consumeShellEnvFallbackRetry = () => shellEnvFallbackRetriesRemaining-- > 0;
   for (;;) {
     try {
       response = await dispatchGatewayAgentCall(cfg);
+      if (recoverInFlightResponse && isInFlightGatewayAgentResponse(response)) {
+        response = await recoverOriginalRun("gateway_closed");
+      }
       break;
     } catch (err) {
       if (
@@ -876,6 +967,17 @@ async function agentViaGatewayCommand(
           gatewayIdentity,
           config: cfg,
         });
+      }
+      if (isAbortError(err)) {
+        throw err;
+      }
+      const fallbackReason = resolveGatewayAgentEmbeddedFallbackReason(err);
+      if (
+        fallbackReason &&
+        (!isTransientGatewayAgentConnectClose(err) || acceptedGatewayRun || recoverTransientClose)
+      ) {
+        response = await recoverOriginalRun(fallbackReason);
+        break;
       }
       throw err;
     }
@@ -924,7 +1026,8 @@ async function agentViaGatewayCommandWithTransientRetries(
     0,
   ].entries()) {
     try {
-      return await agentViaGatewayCommand(opts, runtime, signalBridge);
+      const isFinalAttempt = attempt === GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length;
+      return await agentViaGatewayCommand(opts, runtime, signalBridge, isFinalAttempt, attempt > 0);
     } catch (err) {
       if (isAbortError(err)) {
         throw err;
@@ -934,7 +1037,7 @@ async function agentViaGatewayCommandWithTransientRetries(
         throw err;
       }
       runtime.error?.(
-        `Gateway agent connection closed during handshake; retrying in ${retryDelayMs}ms before embedded fallback.`,
+        `Gateway agent connection closed during handshake; retrying in ${retryDelayMs}ms before recovery.`,
       );
       await delayMs(retryDelayMs, signalBridge.signal);
     }
@@ -996,7 +1099,10 @@ export async function agentCliCommand(
         }
         throw err;
       }
-      const fallbackReason = resolveGatewayAgentEmbeddedFallbackReason(err);
+      const fallbackReason =
+        err instanceof GatewayAgentOutcomeUnknownError
+          ? err.fallbackReason
+          : resolveGatewayAgentEmbeddedFallbackReason(err);
       if (!fallbackReason) {
         throw err;
       }
