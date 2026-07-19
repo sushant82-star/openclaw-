@@ -390,6 +390,11 @@ async function uploadVoiceAttachment(params: {
       throw await createVoiceRequestError(uploadResponse, "Failed to upload voice message");
     }
   } finally {
+    // Success PUTs only need the status. Error paths already consume the body via
+    // createVoiceRequestError. release() does not cancel unread streams.
+    if (!uploadResponse.bodyUsed) {
+      await uploadResponse.body?.cancel().catch(() => undefined);
+    }
     await release();
   }
 }
