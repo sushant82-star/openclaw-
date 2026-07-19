@@ -177,13 +177,6 @@ function expectDiagnosticsContainCode(diagnostics: readonly { code?: unknown }[]
   expect(diagnostics.map((diagnostic) => diagnostic.code)).toContain(code);
 }
 
-function expectDiagnosticsContainSource(
-  diagnostics: readonly { source?: unknown }[],
-  source: string,
-) {
-  expect(diagnostics.map((diagnostic) => diagnostic.source)).toContain(source);
-}
-
 function expectDiagnosticsDoNotContainSource(
   diagnostics: readonly { source?: unknown }[],
   source: string,
@@ -1100,12 +1093,12 @@ describe("loadPluginRegistrySnapshotWithMetadata", () => {
     expectDiagnosticsContainCode(result.diagnostics, "persisted-registry-stale-source");
   });
 
-  it("keeps persisted registry when a non-plugin diagnostic source path still does not exist", () => {
+  it("refreshes registry when an orphan diagnostic without pluginId exists", () => {
     const tempRoot = makeTempDir();
     const stateDir = path.join(tempRoot, "state");
     const env = { ...createHermeticEnv(tempRoot), OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" };
     const config = {};
-    const missingConfiguredPath = path.join(tempRoot, "missing-configured-plugin");
+    const missingConfiguredPath = path.join(tempRoot, "missing-configured-path.js");
     const index: InstalledPluginIndex = {
       ...loadInstalledPluginIndex({ config, env, stateDir, installRecords: {} }),
       diagnostics: [
@@ -1113,6 +1106,7 @@ describe("loadPluginRegistrySnapshotWithMetadata", () => {
           level: "error",
           message: `plugin path not found: ${missingConfiguredPath}`,
           source: missingConfiguredPath,
+          code: "orphan-source-path",
         },
       ],
     };
@@ -1120,9 +1114,124 @@ describe("loadPluginRegistrySnapshotWithMetadata", () => {
 
     const result = loadPluginRegistrySnapshotWithMetadata({ config, env, stateDir });
 
-    expect(result.source).toBe("persisted");
-    expectDiagnosticsContainSource(result.snapshot.diagnostics, missingConfiguredPath);
-    expect(result.diagnostics).toStrictEqual([]);
+    // Diagnostics tagged with orphan-source-path are always stale — the
+    // registry is refreshed so the current file system state is reflected.
+    expect(result.source).toBe("derived");
+    expectDiagnosticsContainCode(result.diagnostics, "persisted-registry-stale-source");
+  });
+
+  it("refreshes registry for orphan diagnostics even when the source path still does not exist", () => {
+    // This test documents a design choice: orphan diagnostics tagged with
+    // orphan-source-path (set by discoverFromPath when a configured load path
+    // doesn't exist) are always stale, even when the source path referenced by
+    // the diagnostic still doesn't exist. This means users with persistent
+    // config issues (e.g. a plugin path that genuinely doesn't exist) will
+    // experience a full rediscovery on every Gateway startup until they fix
+    // the config. This trade-off is acceptable because:
+    // 1. The rediscovery path is bounded and self-correcting.
+    // 2. It gives users an up-to-date view of their plugin system.
+    // 3. The fast path is a performance optimization, not a correctness requirement.
+    const tempRoot = makeTempDir();
+    const stateDir = path.join(tempRoot, "state");
+    const env = { ...createHermeticEnv(tempRoot), OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" };
+    const config = {};
+    const missingConfiguredPath = path.join(tempRoot, "missing-configured-path.js");
+    const index: InstalledPluginIndex = {
+      ...loadInstalledPluginIndex({ config, env, stateDir, installRecords: {} }),
+      diagnostics: [
+        {
+          level: "error",
+          message: `plugin path not found: ${missingConfiguredPath}`,
+          source: missingConfiguredPath,
+          code: "orphan-source-path",
+        },
+      ],
+    };
+    writePersistedInstalledPluginIndexSync(index, { stateDir });
+
+    const result = loadPluginRegistrySnapshotWithMetadata({ config, env, stateDir });
+
+    // Even though the source path still doesn't exist (so the diagnostic is
+    // still factually accurate), the orphan-source-path tag makes the
+    // diagnostic always stale. The registry is refreshed to produce a current
+    // snapshot.
+    expect(result.source).toBe("derived");
+    expectDiagnosticsContainCode(result.diagnostics, "persisted-registry-stale-source");
+  });
+
+  it("treats legacy pre-code diagnostic as stale when source path is missing and no pluginId", () => {
+    // Upgrade path: older versions didn't write a `code` field into
+    // diagnostics_json. When a pre-code diagnostic has no pluginId and
+    // its source path no longer exists, it must be treated as stale so
+    // the persisted index is invalidated and Gateway can start up.
+    const tempRoot = makeTempDir();
+    const stateDir = path.join(tempRoot, "state");
+    const env = {
+      ...createHermeticEnv(tempRoot),
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      OPENCLAW_STATE_DIR: stateDir,
+    };
+    const config = {};
+    const missingSourcePath = path.join(tempRoot, "gone-plugin.js");
+    const index: InstalledPluginIndex = {
+      ...loadInstalledPluginIndex({ config, env, stateDir, installRecords: {} }),
+      diagnostics: [
+        {
+          level: "error",
+          message: "plugin path not found: missing source",
+          source: missingSourcePath,
+          // Deliberately omit code to simulate a legacy pre-code record.
+        } as InstalledPluginIndex["diagnostics"][number],
+      ],
+    };
+    writePersistedInstalledPluginIndexSync(index, { stateDir });
+
+    const result = loadPluginRegistrySnapshotWithMetadata({ config, env, stateDir });
+
+    expect(result.source).toBe("derived");
+    expectDiagnosticsContainCode(result.diagnostics, "persisted-registry-stale-source");
+  });
+
+  it("keeps legacy pre-code diagnostic valid when pluginId is present and source exists", () => {
+    // A pre-code diagnostic with a valid pluginId and an existing source
+    // path is not stale — it still has a live plugin anchoring it.
+    const tempRoot = makeTempDir();
+    const stateDir = path.join(tempRoot, "state");
+    const env = {
+      ...createHermeticEnv(tempRoot),
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+      OPENCLAW_STATE_DIR: stateDir,
+    };
+    const config = {};
+    const existingSourceDir = path.join(tempRoot, "existing-plugin");
+    fs.mkdirSync(existingSourceDir, { recursive: true });
+    const existingSourcePath = path.join(existingSourceDir, "index.js");
+    fs.writeFileSync(existingSourcePath, "// plugin entry", "utf8");
+    const index: InstalledPluginIndex = {
+      ...loadInstalledPluginIndex({ config, env, stateDir, installRecords: {} }),
+      diagnostics: [
+        {
+          level: "warn",
+          message: "some pre-code diagnostic",
+          pluginId: "existing-plugin",
+          source: existingSourcePath,
+          // Deliberately omit code to simulate a legacy pre-code record.
+        } as InstalledPluginIndex["diagnostics"][number],
+      ],
+    };
+    writePersistedInstalledPluginIndexSync(index, { stateDir });
+
+    const existsBefore = fs.existsSync(existingSourcePath);
+    expect(existsBefore).toBe(true);
+
+    const result = loadPluginRegistrySnapshotWithMetadata({ config, env, stateDir });
+
+    // The legacy pre-code diagnostic with a valid pluginId and existing
+    // source should NOT trigger staleness.
+    const staleSourceCodes = result.diagnostics
+      .map((d) => d.code)
+      .filter((code) => code === "persisted-registry-stale-source");
+    expect(staleSourceCodes).toHaveLength(0);
   });
 });
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

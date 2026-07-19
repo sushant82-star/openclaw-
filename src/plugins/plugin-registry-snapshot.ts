@@ -457,13 +457,33 @@ function resolveRecordPackageJsonPath(plugin: InstalledPluginIndexRecord): strin
 function hasStalePersistedPluginDiagnostics(index: InstalledPluginIndex): boolean {
   return index.diagnostics.some((diag) => {
     const source = diag.source;
-    return (
-      typeof diag.pluginId === "string" &&
-      diag.pluginId.trim().length > 0 &&
-      typeof source === "string" &&
-      path.isAbsolute(source) &&
-      !fs.existsSync(source)
-    );
+    const hasPluginId = typeof diag.pluginId === "string" && diag.pluginId.trim().length > 0;
+    const sourceMissing =
+      typeof source === "string" && path.isAbsolute(source) && !fs.existsSync(source);
+    // Diagnostics tied to a specific plugin become stale when the source path
+    // no longer exists (e.g. the plugin was uninstalled or moved).
+    if (hasPluginId && sourceMissing) {
+      return true;
+    }
+    // Legacy: pre-code diagnostic records. Older versions (before the
+    // orphan-source-path code was introduced) wrote diagnostics into
+    // SQLite diagnostics_json without a `code` field. When such a
+    // record has no pluginId and its source path is missing, it behaves
+    // exactly like an orphan-source-path diagnostic and must be
+    // invalidated so the Gateway can start up.
+    if (!diag.code && !hasPluginId && sourceMissing) {
+      return true;
+    }
+    // Diagnostics tagged with the orphan-source-path code (set by
+    // discoverFromPath when a configured load path does not exist or is
+    // not a supported file) are always stale. Without this, removing a
+    // plugin and its files would leave a "plugin path not found" diagnostic
+    // that persists forever in SQLite diagnostics_json, blocking Gateway
+    // startup with an ok:false config validation error.
+    if (diag.code === "orphan-source-path") {
+      return true;
+    }
+    return false;
   });
 }
 
