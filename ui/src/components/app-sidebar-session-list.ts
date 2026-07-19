@@ -33,6 +33,7 @@ import {
 import { resolveSessionIcon } from "./session-icon-registry.ts";
 import { renderSessionRowBadges } from "./session-row-badges.ts";
 import "./elapsed-time.ts";
+import "./viewer-facepile.ts";
 
 const SIDEBAR_VISIBLE_CHILD_SESSION_LIMIT = 4;
 
@@ -158,6 +159,11 @@ export abstract class AppSidebarSessionListElement extends AppSidebarMenusElemen
                 >${icons.barChart}</span
               >`
             : nothing}
+          <openclaw-viewer-facepile
+            .users=${this.presenceViewersForSession(session.key)}
+            .maxVisible=${3}
+            variant="session"
+          ></openclaw-viewer-facepile>
           ${session.pinned ? nothing : sessionState}
           ${session.isChild ? nothing : renderSessionRowBadges(session)} ${pinnedState}
         </a>
