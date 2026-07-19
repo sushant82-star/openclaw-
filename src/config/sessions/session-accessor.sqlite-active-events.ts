@@ -458,6 +458,68 @@ export function readSessionTranscriptVisibleMessageDelta(
   });
 }
 
+/**
+ * Reads a bounded active-path head using the same JSONL-style byte budget as
+ * `session-utils.fs` `readTranscriptHeadChunk` (default 8192). Malformed
+ * `event_json` rows are skipped like unparseable JSONL lines, but still consume
+ * the byte budget so a corrupt early row cannot force a full-table scan.
+ */
+export function readHeadSessionTranscriptMessageEvents(
+  scope: SessionTranscriptReadScope,
+  options: { maxBytes: number; maxMessages: number },
+): SessionTranscriptMessageEventPage {
+  return withCurrentProjectionSnapshot(scope, (projection) => {
+    const maxMessages = Math.max(
+      0,
+      Math.floor(Number.isFinite(options.maxMessages) ? options.maxMessages : 0),
+    );
+    const maxBytes = Math.max(
+      1,
+      Math.floor(Number.isFinite(options.maxBytes) ? options.maxBytes : 8192),
+    );
+    if (maxMessages === 0) {
+      return { events: [], totalMessages: projection.state.activeMessageCount };
+    }
+    const db = getActiveTranscriptKysely(projection.database);
+    const rows = executeSqliteQuerySync(
+      projection.database.db,
+      db
+        .selectFrom("session_transcript_active_events as active")
+        .innerJoin("transcript_events as event", (join) =>
+          join
+            .onRef("event.session_id", "=", "active.session_id")
+            .onRef("event.seq", "=", "active.event_seq"),
+        )
+        .select(["active.event_seq", "active.message_position", "event.event_json"])
+        .where("active.session_id", "=", projection.resolved.sessionId)
+        .where("active.message_position", "is not", null)
+        .orderBy("active.message_position", "asc")
+        .limit(maxMessages),
+    ).rows;
+    const events: SessionTranscriptMessageEvent[] = [];
+    let bytes = 0;
+    for (const row of rows) {
+      const rowBytes = Buffer.byteLength(row.event_json) + 1;
+      if (events.length > 0 && bytes + rowBytes > maxBytes) {
+        break;
+      }
+      bytes += rowBytes;
+      try {
+        events.push(parseMessageEventRow(row));
+      } catch {
+        // Skip unreadable rows the way JSONL title scans skip bad lines.
+      }
+      if (bytes >= maxBytes) {
+        break;
+      }
+    }
+    return {
+      events,
+      totalMessages: projection.state.activeMessageCount,
+    };
+  });
+}
+
 /** Reads a bounded active-path tail while preserving transcript line and byte caps. */
 export function readRecentSessionTranscriptMessageEvents(
   scope: SessionTranscriptReadScope,
