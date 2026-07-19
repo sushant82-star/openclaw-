@@ -17,11 +17,16 @@ function responseWithChunks(status: number, parts: Buffer[]): Response {
 function cancellableResponse(
   status: number,
   parts: Buffer[] = [],
+  cancelError?: Error,
 ): {
   response: Response;
   cancel: ReturnType<typeof vi.fn>;
 } {
-  const cancel = vi.fn();
+  const cancel = vi.fn(async () => {
+    if (cancelError) {
+      throw cancelError;
+    }
+  });
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       for (const part of parts) {
@@ -233,7 +238,7 @@ describe("downloadLineMedia", () => {
     const m4aHeader = Buffer.from([
       0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20,
     ]);
-    const first = cancellableResponse(202);
+    const first = cancellableResponse(202, [], new Error("cancel failed"));
     const second = cancellableResponse(202);
     fetchMock
       .mockResolvedValueOnce(first.response)
@@ -273,7 +278,7 @@ describe("downloadLineMedia", () => {
   });
 
   it("cancels error responses without retrying", async () => {
-    const response = cancellableResponse(404);
+    const response = cancellableResponse(404, [], new Error("cancel failed"));
     fetchMock.mockResolvedValueOnce(response.response);
 
     await expect(downloadLineMedia("mid-missing", "token")).rejects.toThrow(/HTTP 404/i);
