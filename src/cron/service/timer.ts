@@ -758,7 +758,7 @@ export function applyJobResult(
   state: CronServiceState,
   job: CronJob,
   result: CronJobRunResult,
-  opts: {
+  opts?: {
     // Scheduler poll (`timer`) and the gateway on-exit watcher
     // (`watcher-terminal`) consume the run and own scheduler state; an operator
     // `cron run` records the outcome only. Startup replay omits origin and so
@@ -772,13 +772,14 @@ export function applyJobResult(
   // Timer polling and the gateway on-exit watcher both consume the run and own
   // scheduler state; a manual `cron run` (operator) records the outcome only and
   // never deletes the job or perturbs counters/backoff/nextRunAtMs (#83538).
-  const consumesOneShot = opts.origin !== "operator";
-  const ownsSchedulerState = opts.origin !== "operator";
+  // A missing origin (e.g. startup replay) reconstructs a consuming scheduled run.
+  const consumesOneShot = opts?.origin !== "operator";
+  const ownsSchedulerState = opts?.origin !== "operator";
   job.state.runningAtMs = undefined;
   job.state.pacedNextRunAtMs = undefined;
   job.state.lastRunAtMs = result.startedAt;
   job.state.lastRunStatus = result.status;
-  job.state.lastRunWasManual = opts.origin === "operator";
+  job.state.lastRunWasManual = opts?.origin === "operator";
   job.state.lastStatus = result.status;
   job.state.lastDurationMs = Math.max(0, result.endedAt - result.startedAt);
   job.state.lastError = result.error;
