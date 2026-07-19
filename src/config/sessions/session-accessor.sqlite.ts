@@ -61,10 +61,12 @@ export { readSqliteTranscriptRawDelta } from "./session-accessor.sqlite-delta.js
 export { previewSqliteSessionDiskBudget } from "./session-accessor.sqlite-maintenance.js";
 export {
   findSqliteTranscriptEvent,
+  hasSqliteTranscriptEventsSync,
   loadLatestSqliteAssistantText,
   loadSqliteTranscriptEventRowsAfterSeqSync,
   loadSqliteTranscriptEvents,
   loadSqliteTranscriptEventsSync,
+  loadSqliteTranscriptTailEventsByJsonlBytesSync,
   readSqliteTranscriptEventAtSeqSync,
   readSqliteTranscriptStatsSync,
 } from "./session-accessor.sqlite-read.js";
