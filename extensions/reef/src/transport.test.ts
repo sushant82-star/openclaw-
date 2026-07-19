@@ -1,5 +1,5 @@
 import { createPublicKey, verify as verifySignature } from "node:crypto";
-import { once } from "node:events";
+import { getEventListeners, once } from "node:events";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,7 @@ import {
   isRetryableReefRelayFailure,
   type WebSocketLike,
 } from "./transport.js";
+import { ControlledSocket } from "./transport.test-helpers.js";
 import type { InboxEntry, ReefKeys, RelayFriend } from "./types.js";
 
 const ts = 1_752_300_000;
@@ -391,31 +392,6 @@ describe("ReefTransportClient response body bounds", () => {
 });
 
 const INBOX_WEBSOCKET_MAX_PAYLOAD_BYTES = 64 * 1024;
-
-class ControlledSocket {
-  private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
-  private closed = false;
-
-  addEventListener(type: string, listener: (event: unknown) => void): void {
-    const listeners = this.listeners.get(type) ?? [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  close(): void {
-    if (this.closed) {
-      return;
-    }
-    this.closed = true;
-    this.emit("close");
-  }
-
-  emit(type: string, event: unknown = {}): void {
-    for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
-    }
-  }
-}
 
 function receiptEntry(seq: number): InboxEntry {
   return {
@@ -969,6 +945,88 @@ describe("createReefWebSocket handshake deadline", () => {
         server.close(() => resolve());
       });
     }
+  });
+});
+
+describe("ReefInboxConnection reconnect lifecycle", () => {
+  it("keeps only the active generation subscribed to channel abort", async () => {
+    const abort = new AbortController();
+    const initialListenerCount = getEventListeners(abort.signal, "abort").length;
+    const sockets = [new ControlledSocket(), new ControlledSocket()];
+    const errors: string[] = [];
+    let socketIndex = 0;
+    const webSocketFactory = vi.fn(() => sockets[socketIndex++]! as unknown as WebSocketLike);
+    const client = new ReefTransportClient(
+      "https://relay.example",
+      "alice",
+      keys,
+      async () => Response.json({ entries: [], cursor: 0 }),
+      () => ts,
+    );
+    const inbox = new ReefInboxConnection(client, async () => {}, webSocketFactory, {
+      onError: (error) => errors.push(error.message),
+    });
+
+    const running = inbox.start(abort.signal);
+    await vi.waitFor(() => expect(webSocketFactory).toHaveBeenCalledTimes(1));
+    expect(getEventListeners(abort.signal, "abort")).toHaveLength(initialListenerCount + 1);
+
+    sockets[0]!.emit("message", { data: "{" });
+    await vi.waitFor(() => expect(webSocketFactory).toHaveBeenCalledTimes(2));
+    expect(sockets[0]!.closeCalls).toBe(1);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).not.toContain("socket closed unexpectedly");
+    expect(getEventListeners(abort.signal, "abort")).toHaveLength(initialListenerCount + 1);
+
+    abort.abort();
+    await running;
+
+    expect(sockets[0]!.closeCalls).toBe(1);
+    expect(sockets[1]!.closeCalls).toBe(1);
+    expect(getEventListeners(abort.signal, "abort")).toHaveLength(initialListenerCount);
+  });
+
+  it("waits for the socket close event without imposing a Reef force-close deadline", async () => {
+    vi.useFakeTimers();
+    const stalledSocket = new ControlledSocket(false);
+    const terminate = vi.fn();
+    const observableSocket = {
+      addEventListener: stalledSocket.addEventListener.bind(stalledSocket),
+      close: () => stalledSocket.close(),
+      terminate,
+    } as unknown as WebSocketLike;
+    const sockets: WebSocketLike[] = [
+      observableSocket,
+      new ControlledSocket() as unknown as WebSocketLike,
+    ];
+    let socketIndex = 0;
+    const abort = new AbortController();
+    const client = new ReefTransportClient(
+      "https://relay.example",
+      "alice",
+      keys,
+      async () => Response.json({ entries: [], cursor: 0 }),
+      () => ts,
+    );
+    const inbox = new ReefInboxConnection(
+      client,
+      async () => {},
+      () => sockets[socketIndex++]!,
+    );
+
+    const running = inbox.start(abort.signal);
+    stalledSocket.emit("message", { data: "{" });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(terminate).not.toHaveBeenCalled();
+    expect(socketIndex).toBe(1);
+
+    stalledSocket.emit("close");
+    await vi.advanceTimersByTimeAsync(250);
+    expect(socketIndex).toBe(2);
+
+    abort.abort();
+    await running;
   });
 });
 
