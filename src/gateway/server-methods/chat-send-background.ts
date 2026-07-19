@@ -34,51 +34,53 @@ export function resolveWebchatPromptCacheKey(params: {
   return `openclaw-webchat-${digest}`;
 }
 
-export function scheduleChatDashboardSessionTitle(params: {
-  admittedSessionId: string;
+export function createChatDashboardSessionTitleScheduler(params: {
   agentId: string;
   cfg: OpenClawConfig;
   context: GatewayRequestContext;
-  entry: ReturnType<typeof loadSessionEntry>["entry"];
   rawMessage: string;
   sessionKey: string;
   sessionLoadOptions: Parameters<typeof loadSessionEntry>[1];
   storePath: string;
-}): void {
+}): (titleSessionId: string) => void {
   const titleSource = stripInlineDirectiveTagsForDisplay(params.rawMessage).text;
-  if (
-    !isDashboardSessionTitleCandidate({ sessionKey: params.sessionKey, userMessage: titleSource })
-  ) {
-    return;
-  }
-  void runWithGatewayIndependentRootWorkContinuation(async () => {
-    const titleEntry =
-      params.entry?.sessionId === params.admittedSessionId
-        ? params.entry
-        : loadSessionEntry(params.sessionKey, params.sessionLoadOptions).entry;
-    const titleSessionId = titleEntry?.sessionId;
-    if (!titleSessionId) {
+  const shouldGenerate = isDashboardSessionTitleCandidate({
+    sessionKey: params.sessionKey,
+    userMessage: titleSource,
+  });
+  const scheduledSessionIds = new Set<string>();
+
+  return (titleSessionId: string) => {
+    if (!shouldGenerate || scheduledSessionIds.has(titleSessionId)) {
       return;
     }
-    const updated = await maybeGenerateDashboardSessionTitle({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      entry: titleEntry,
-      sessionId: titleSessionId,
-      sessionKey: params.sessionKey,
-      storePath: params.storePath,
-      userMessage: titleSource,
-    });
-    if (updated) {
-      emitSessionsChanged(params.context, {
-        sessionKey: params.sessionKey,
+    scheduledSessionIds.add(titleSessionId);
+    void runWithGatewayIndependentRootWorkContinuation(async () => {
+      const titleEntry = loadSessionEntry(params.sessionKey, params.sessionLoadOptions).entry;
+      if (titleEntry?.sessionId !== titleSessionId) {
+        return;
+      }
+      const updated = await maybeGenerateDashboardSessionTitle({
+        cfg: params.cfg,
         agentId: params.agentId,
-        reason: "chat.title",
+        entry: titleEntry,
+        isFirstTurnInSession: true,
+        sessionId: titleSessionId,
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+        userMessage: titleSource,
       });
-    }
-  }).catch((err: unknown) => {
-    params.context.logGateway.warn(
-      `dashboard session title generation failed: ${formatForLog(err)}`,
-    );
-  });
+      if (updated) {
+        emitSessionsChanged(params.context, {
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          reason: "chat.title",
+        });
+      }
+    }).catch((err: unknown) => {
+      params.context.logGateway.warn(
+        `dashboard session title generation failed: ${formatForLog(err)}`,
+      );
+    });
+  };
 }

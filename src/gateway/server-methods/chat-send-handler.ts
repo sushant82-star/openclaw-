@@ -35,8 +35,8 @@ import { terminalizeRestartSafeChatAdmission } from "./chat-restart-recovery.js"
 import { admitChatSend } from "./chat-send-admission.js";
 import { prepareChatSendAttachments } from "./chat-send-attachments.js";
 import {
+  createChatDashboardSessionTitleScheduler,
   resolveWebchatPromptCacheKey,
-  scheduleChatDashboardSessionTitle,
 } from "./chat-send-background.js";
 import { createChatSendDispatchErrorLifecycle } from "./chat-send-dispatch-errors.js";
 import { finalizeChatSendNonAgentReplies } from "./chat-send-nonagent-finalization.js";
@@ -285,17 +285,18 @@ export const handleChatSend: GatewayRequestHandlers["chat.send"] = async ({
     );
     respond(true, ackPayload, undefined, { runId: clientRunId });
     const chatSendAckedAtMs = chatSendTiming?.ackedAtMs ?? performance.now();
-    scheduleChatDashboardSessionTitle({
-      admittedSessionId,
+    const scheduleDashboardSessionTitle = createChatDashboardSessionTitleScheduler({
       agentId,
       cfg,
       context,
-      entry,
       rawMessage,
       sessionKey,
       sessionLoadOptions,
       storePath,
     });
+    if (entry?.sessionId === admittedSessionId && entry.systemSent !== true) {
+      scheduleDashboardSessionTitle(admittedSessionId);
+    }
     const {
       accountId,
       ctx,
@@ -431,6 +432,9 @@ export const handleChatSend: GatewayRequestHandlers["chat.send"] = async ({
                 onSessionPrepared: (binding) => {
                   if (binding.sessionKey === sessionKey) {
                     userTurn.setAcceptedSessionId(binding.sessionId);
+                    if (binding.isFirstTurnInSession === true) {
+                      scheduleDashboardSessionTitle(binding.sessionId);
+                    }
                   }
                 },
                 abortSignal: activeRunAbort.controller.signal,
