@@ -1196,6 +1196,155 @@ describe("resolveDiscordMessageText", () => {
     expect(text).toContain("[Forwarded message from @Bob]");
     expect(text).toContain("Forwarded component text");
   });
+
+  it("strips OpenClaw internal runtime-context wrappers from mixed user content", () => {
+    const text = resolveDiscordMessageText(
+      asMessage({
+        content: [
+          "hello from the user",
+          "",
+          "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+          '{"message_id":"1527004847054913566","inbound_event_kind":"message"}',
+          "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+        ].join("\n"),
+      }),
+    );
+
+    expect(text).toBe("hello from the user");
+    expect(text).not.toContain("BEGIN_OPENCLAW_INTERNAL_CONTEXT");
+    expect(text).not.toContain("message_id");
+  });
+
+  it("returns empty text when content is only an internal runtime-context wrapper", () => {
+    const text = resolveDiscordMessageText(
+      asMessage({
+        content: [
+          "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+          '{"chat_id":"c1","message_id":"m1"}',
+          "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+        ].join("\n"),
+      }),
+    );
+
+    expect(text.trim()).toBe("");
+  });
+
+  it("strips internal runtime-context wrappers from fallback text", () => {
+    const text = resolveDiscordMessageText(asMessage({ content: "" }), {
+      fallbackText: [
+        "visible fallback",
+        "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+        "secret",
+        "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+      ].join("\n"),
+    });
+
+    expect(text).toBe("visible fallback");
+  });
+
+  it("strips internal runtime-context wrappers from forwarded snapshot content", () => {
+    const text = resolveDiscordMessageText(
+      asForwardedSnapshotMessage({
+        content: [
+          "forwarded hello",
+          "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+          '{"forwarded":true}',
+          "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+        ].join("\n"),
+        embeds: [],
+      }),
+      { includeForwarded: true },
+    );
+
+    expect(text).toContain("[Forwarded message from @Bob]");
+    expect(text).toContain("forwarded hello");
+    expect(text).not.toContain("BEGIN_OPENCLAW_INTERNAL_CONTEXT");
+  });
+
+  it("falls back to attachment media when content is only an internal runtime-context wrapper", () => {
+    const text = resolveDiscordMessageText(
+      asMessage({
+        content: [
+          "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+          '{"message_id":"m-media"}',
+          "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+        ].join("\n"),
+        attachments: [
+          {
+            id: "a1",
+            filename: "photo.png",
+            url: "https://cdn.discordapp.com/attachments/1/2/photo.png",
+            content_type: "image/png",
+          },
+        ],
+      }),
+    );
+
+    expect(text).toBe("<media:image> (1 image)");
+    expect(text).not.toContain("BEGIN_OPENCLAW_INTERNAL_CONTEXT");
+  });
+
+  it("falls back to embed text when content is only an internal runtime-context wrapper", () => {
+    const text = resolveDiscordMessageText(
+      asMessage({
+        content: [
+          "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+          '{"message_id":"m-embed"}',
+          "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+        ].join("\n"),
+        embeds: [{ title: "Breaking", description: "Details" }],
+      }),
+    );
+
+    expect(text).toBe("Breaking\nDetails");
+    expect(text).not.toContain("BEGIN_OPENCLAW_INTERNAL_CONTEXT");
+  });
+
+  it("falls back to sticker media when content is only an internal runtime-context wrapper", () => {
+    const text = resolveDiscordMessageText(
+      asMessage({
+        content: [
+          "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+          '{"message_id":"m-sticker"}',
+          "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+        ].join("\n"),
+        stickers: [
+          {
+            id: "sticker-wrapper",
+            name: "party",
+            format_type: StickerFormatType.PNG,
+          },
+        ],
+      }),
+    );
+
+    expect(text).toBe("<media:sticker> (1 sticker)");
+    expect(text).not.toContain("BEGIN_OPENCLAW_INTERNAL_CONTEXT");
+  });
+
+  it("keeps visible user text when mixed with a wrapper and an attachment", () => {
+    const text = resolveDiscordMessageText(
+      asMessage({
+        content: [
+          "caption with photo",
+          "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+          '{"message_id":"m-mixed-media"}',
+          "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+        ].join("\n"),
+        attachments: [
+          {
+            id: "a2",
+            filename: "photo.png",
+            url: "https://cdn.discordapp.com/attachments/1/2/photo.png",
+            content_type: "image/png",
+          },
+        ],
+      }),
+    );
+
+    expect(text).toBe("caption with photo");
+    expect(text).not.toContain("BEGIN_OPENCLAW_INTERNAL_CONTEXT");
+  });
 });
 
 describe("resolveDiscordChannelInfo", () => {
