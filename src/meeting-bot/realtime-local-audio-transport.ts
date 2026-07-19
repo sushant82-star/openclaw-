@@ -1,12 +1,16 @@
 import { spawn } from "node:child_process";
 import type { Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { RuntimeLogger } from "../plugins/runtime/types.js";
 import { createSpeechThresholdGate, readPcm16AudioStats } from "../talk/audio-energy.js";
+import { truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { terminateMeetingBridgeProcess } from "./bridge-process.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
 
 const LOCAL_BRIDGE_TERMINATION_GRACE_MS = 1_000;
+// Custom media commands can run for hours and emit progress without LF.
+const MAX_LOCAL_AUDIO_STDERR_PENDING_BYTES = 8 * 1024;
 
 type BridgeProcess = {
   pid?: number;
@@ -21,6 +25,7 @@ type BridgeProcess = {
   stderr?: {
     on(event: "data", listener: (chunk: Buffer | string) => void): unknown;
     on(event: "error", listener: (error: Error) => void): unknown;
+    on(event: "end" | "close", listener: () => void): unknown;
   } | null;
   kill(signal?: NodeJS.Signals): boolean;
   on(
@@ -50,6 +55,57 @@ function splitCommand(argv: string[]): { command: string; args: string[] } {
     throw new Error("audio bridge command must not be empty");
   }
   return { command, args };
+}
+
+function attachStderrLineLogger(params: {
+  stderr: BridgeProcess["stderr"];
+  debug: RuntimeLogger["debug"];
+  prefix: string;
+}): void {
+  if (!params.stderr) {
+    return;
+  }
+  if (!params.debug) {
+    params.stderr.on("data", () => {});
+    return;
+  }
+  const debug = params.debug;
+  const decoder = new StringDecoder("utf8");
+  let pendingLine = "";
+  let flushed = false;
+  let skipLeadingLf = false;
+  const append = (text: string) => {
+    if (!text) {
+      return;
+    }
+    const decoded = skipLeadingLf && text.startsWith("\n") ? text.slice(1) : text;
+    skipLeadingLf = false;
+    const combined = `${pendingLine}${decoded}`;
+    skipLeadingLf = combined.endsWith("\r");
+    const lines = combined.split(/\r\n|[\r\n]/u);
+    pendingLine = truncateUtf8Suffix(lines.pop() ?? "", MAX_LOCAL_AUDIO_STDERR_PENDING_BYTES);
+    for (const line of lines) {
+      debug(`${params.prefix}: ${line.trim()}`);
+    }
+  };
+  const flush = () => {
+    if (flushed) {
+      return;
+    }
+    flushed = true;
+    append(decoder.end());
+    if (pendingLine.length > 0) {
+      debug(`${params.prefix}: ${pendingLine.trim()}`);
+      pendingLine = "";
+    }
+  };
+  params.stderr.on("data", (chunk) => {
+    if (!flushed) {
+      append(decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+    }
+  });
+  params.stderr.on("end", flush);
+  params.stderr.on("close", flush);
 }
 
 export function createLocalMeetingRealtimeAudioTransport(params: {
@@ -111,8 +167,10 @@ export function createLocalMeetingRealtimeAudioTransport(params: {
         signalFatal();
       }
     });
-    proc.stderr?.on("data", (chunk) => {
-      params.logger.debug?.(`${params.logScope} audio output: ${String(chunk).trim()}`);
+    attachStderrLineLogger({
+      stderr: proc.stderr,
+      debug: params.logger.debug,
+      prefix: `${params.logScope} audio output`,
     });
     proc.stderr?.on("error", (error: Error) => {
       if (proc === outputProcess) {
@@ -130,8 +188,10 @@ export function createLocalMeetingRealtimeAudioTransport(params: {
       signalFatal();
     }
   });
-  inputProcess.stderr?.on("data", (chunk) => {
-    params.logger.debug?.(`${params.logScope} audio input: ${String(chunk).trim()}`);
+  attachStderrLineLogger({
+    stderr: inputProcess.stderr,
+    debug: params.logger.debug,
+    prefix: `${params.logScope} audio input`,
   });
   inputProcess.stdout?.on("error", fail("audio input command stdout"));
   inputProcess.stderr?.on("error", fail("audio input command stderr"));
@@ -245,8 +305,10 @@ export function createLocalMeetingRealtimeAudioTransport(params: {
           `${params.logScope} human barge-in input stdout failed: ${formatErrorMessage(error)}`,
         );
       });
-      bargeInInputProcess.stderr?.on("data", (chunk) => {
-        params.logger.debug?.(`${params.logScope} barge-in input: ${String(chunk).trim()}`);
+      attachStderrLineLogger({
+        stderr: bargeInInputProcess.stderr,
+        debug: params.logger.debug,
+        prefix: `${params.logScope} barge-in input`,
       });
       bargeInInputProcess.stderr?.on("error", (error: Error) => {
         params.logger.warn(
