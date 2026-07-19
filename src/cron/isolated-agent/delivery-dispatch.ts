@@ -67,10 +67,70 @@ function normalizeDeliveryTarget(channel: string, to: string): string {
   return normalizeTargetForProvider(channel, toTrimmed) ?? toTrimmed;
 }
 
+/** Returns whether cron delivery should tolerate per-payload send failures. */
+export function resolveCronDeliveryBestEffort(job: CronJob): boolean {
+  return job.delivery?.bestEffort === true;
+}
+
+/** Successful delivery-target resolution consumed by announce/direct delivery dispatch. */
+type SuccessfulDeliveryTarget = Extract<DeliveryTargetResolution, { ok: true }>;
+
+type CronRequesterConsumedCredit = {
+  requesterSessionKey: string;
+  runStartedAt: number;
+  runIds: string[];
+  kind: "cron_descendant_fallback";
+  deliveryTextHash: string;
+  consumerRunId: string;
+};
+
 type NormalizedSilentReplyText = {
   text: string | undefined;
   strippedTrailingSilentToken: boolean;
 };
+
+function hashDeliveredText(text: string): string {
+  let hash = 5381;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = (hash * 33) ^ text.charCodeAt(index);
+  }
+  return (hash >>> 0).toString(16);
+}
+
+function buildCronRequesterConsumedCredit(params: {
+  requesterSessionKey: string;
+  runStartedAt: number;
+  runIds: string[];
+  text: string;
+  jobId: string;
+}): CronRequesterConsumedCredit {
+  return {
+    requesterSessionKey: params.requesterSessionKey,
+    runStartedAt: params.runStartedAt,
+    runIds: params.runIds,
+    kind: "cron_descendant_fallback",
+    deliveryTextHash: hashDeliveredText(params.text),
+    consumerRunId: createCronExecutionId(params.jobId, params.runStartedAt),
+  };
+}
+
+async function creditCronRequesterConsumedDescendants(params: {
+  credit: CronRequesterConsumedCredit;
+  loadRuntime: () => Promise<{
+    markDescendantCompletionConsumedByRequester(credit: CronRequesterConsumedCredit): unknown;
+  }>;
+  logWarn: (message: string) => Promise<void>;
+  jobId: string;
+}): Promise<void> {
+  try {
+    const subagentRegistryRuntime = await params.loadRuntime();
+    subagentRegistryRuntime.markDescendantCompletionConsumedByRequester(params.credit);
+  } catch (err) {
+    await params.logWarn(
+      `[cron:${params.jobId}] failed to credit requester-consumed descendant completions (bestEffort): ${formatErrorMessage(err)}`,
+    );
+  }
+}
 
 function normalizeSilentReplyText(text: string | undefined): NormalizedSilentReplyText {
   if (!text) {
@@ -99,14 +159,6 @@ function normalizeSilentReplyText(text: string | undefined): NormalizedSilentRep
   }
   return { text: next, strippedTrailingSilentToken };
 }
-
-/** Returns whether cron delivery should tolerate per-payload send failures. */
-export function resolveCronDeliveryBestEffort(job: CronJob): boolean {
-  return job.delivery?.bestEffort === true;
-}
-
-/** Successful delivery-target resolution consumed by announce/direct delivery dispatch. */
-type SuccessfulDeliveryTarget = Extract<DeliveryTargetResolution, { ok: true }>;
 
 type DispatchCronDeliveryParams = {
   cfg: OpenClawConfig;
@@ -1008,6 +1060,7 @@ export async function dispatchCronDelivery(
   let outputText = params.outputText;
   let synthesizedText = params.synthesizedText;
   let deliveryPayloads = params.deliveryPayloads;
+  let pendingRequesterConsumedCredit: CronRequesterConsumedCredit | undefined;
 
   let delivered = verifiedMessageToolDelivery;
   let deliveryAttempted = verifiedMessageToolDelivery;
@@ -1076,6 +1129,19 @@ export async function dispatchCronDelivery(
       delivered: false,
       deliveryAttempted: true,
       ...params.telemetry,
+    });
+  };
+  const creditRequesterConsumedDescendants = async (): Promise<void> => {
+    const credit = pendingRequesterConsumedCredit;
+    if (!credit) {
+      return;
+    }
+    pendingRequesterConsumedCredit = undefined;
+    await creditCronRequesterConsumedDescendants({
+      credit,
+      loadRuntime: loadDeliverySubagentRegistryRuntime,
+      logWarn: logCronDeliveryWarn,
+      jobId: params.job.id,
     });
   };
 
@@ -1446,7 +1512,7 @@ export async function dispatchCronDelivery(
     // doesn't match the narrow hint list). We still need to use the
     // descendant's output instead of the interim cron text.
     const completedDescendantReply = shouldCheckCompletedDescendants
-      ? await subagentFollowupRuntime?.readDescendantSubagentFallbackReply({
+      ? await subagentFollowupRuntime?.readDescendantSubagentFallbackReplyWithRuns({
           sessionKey: subagentFollowupSessionKey,
           runStartedAt: params.runStartedAt,
         })
@@ -1463,10 +1529,22 @@ export async function dispatchCronDelivery(
         subagentFollowupSessionKey,
       );
       if (!finalReply && activeSubagentRuns === 0) {
-        finalReply = await subagentFollowupRuntime?.readDescendantSubagentFallbackReply({
-          sessionKey: subagentFollowupSessionKey,
-          runStartedAt: params.runStartedAt,
-        });
+        const fallbackReply =
+          await subagentFollowupRuntime?.readDescendantSubagentFallbackReplyWithRuns({
+            sessionKey: subagentFollowupSessionKey,
+            runStartedAt: params.runStartedAt,
+          });
+        if (fallbackReply) {
+          finalReply = fallbackReply.text;
+          pendingRequesterConsumedCredit = buildCronRequesterConsumedCredit({
+            requesterSessionKey: subagentFollowupSessionKey,
+            runStartedAt: params.runStartedAt,
+            runIds: fallbackReply.consumedRunIds,
+            text: fallbackReply.text,
+            jobId: params.job.id,
+          });
+          await creditRequesterConsumedDescendants();
+        }
       }
       if (finalReply && activeSubagentRuns === 0) {
         outputText = finalReply;
@@ -1477,10 +1555,18 @@ export async function dispatchCronDelivery(
     } else if (completedDescendantReply) {
       // Descendants already finished before we got here. Use their output
       // directly instead of the cron agent's interim text.
-      outputText = completedDescendantReply;
-      summary = pickSummaryFromOutput(completedDescendantReply) ?? summary;
-      synthesizedText = completedDescendantReply;
-      deliveryPayloads = [{ text: completedDescendantReply }];
+      outputText = completedDescendantReply.text;
+      summary = pickSummaryFromOutput(completedDescendantReply.text) ?? summary;
+      synthesizedText = completedDescendantReply.text;
+      deliveryPayloads = [{ text: completedDescendantReply.text }];
+      pendingRequesterConsumedCredit = buildCronRequesterConsumedCredit({
+        requesterSessionKey: subagentFollowupSessionKey,
+        runStartedAt: params.runStartedAt,
+        runIds: completedDescendantReply.consumedRunIds,
+        text: completedDescendantReply.text,
+        jobId: params.job.id,
+      });
+      await creditRequesterConsumedDescendants();
     }
     if (!params.deliveryBestEffort && activeSubagentRuns > 0) {
       // Parent orchestration is still in progress; avoid announcing a partial
