@@ -51,13 +51,47 @@ export async function writeOutputAsset(params: {
   };
 }
 
+/**
+ * Read a user-supplied input file through an open descriptor, binding the
+ * read to the size observed at open time. This closes the race where a file
+ * is substituted or grown between validation and consumption while preserving
+ * the existing unlimited-input contract.
+ */
+async function readCliInputFileSafely(filePath: string): Promise<Buffer> {
+  const resolvedPath = path.resolve(filePath);
+  const handle = await fs.open(resolvedPath, "r");
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw new Error(`not a regular file: ${resolvedPath}`);
+    }
+    const size = stat.size;
+    const buffer = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < size) {
+      const { bytesRead } = await handle.read(buffer, offset, size - offset, offset);
+      if (bytesRead === 0) {
+        // File shrank after stat; return the bytes we actually read.
+        return buffer.subarray(0, offset);
+      }
+      offset += bytesRead;
+    }
+    return buffer;
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function readInputFiles(
   files: string[],
 ): Promise<Array<{ path: string; buffer: Buffer }>> {
   return await Promise.all(
-    files.map(async (filePath) => ({
-      path: path.resolve(filePath),
-      buffer: await fs.readFile(path.resolve(filePath)),
-    })),
+    files.map(async (filePath) => {
+      const resolvedPath = path.resolve(filePath);
+      return {
+        path: resolvedPath,
+        buffer: await readCliInputFileSafely(resolvedPath),
+      };
+    }),
   );
 }
