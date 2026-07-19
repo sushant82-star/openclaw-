@@ -211,10 +211,20 @@ export function buildAgentPeerSessionKey(params: {
             channel: params.channel,
             peerId,
           });
-    if (linkedPeerId) {
+    const isIdentityLinked = linkedPeerId !== null;
+    if (isIdentityLinked) {
       peerId = linkedPeerId;
     }
-    peerId = normalizeLowercaseStringOrEmpty(peerId);
+    // Case is preserved only for channel-bearing DM scopes, whose keys carry the
+    // Matrix channel and round-trip through the case-preserving store normalizer.
+    // per-peer keys are channel-agnostic and persisted folded, so preserving case
+    // here would hand ResolvedAgentRoute/ctx.SessionKey two case-distinct route
+    // keys for one persisted session.
+    const preservesCase = dmScope === "per-channel-peer" || dmScope === "per-account-channel-peer";
+    peerId =
+      preservesCase && !isIdentityLinked
+        ? normalizeSessionPeerId({ channel: params.channel, peerKind: "direct", peerId })
+        : normalizeLowercaseStringOrEmpty(peerId);
     if (dmScope === "per-account-channel-peer" && peerId) {
       const channel = normalizeLowercaseStringOrEmpty(params.channel) || "unknown";
       const accountId = normalizeAccountId(params.accountId);

@@ -56,7 +56,20 @@ export const SessionSchema = z
         z.literal("per-account-channel-peer"),
       ])
       .optional(),
-    identityLinks: z.record(z.string(), z.array(z.string())).optional(),
+    identityLinks: z
+      .record(z.string(), z.array(z.string()))
+      .superRefine((links, ctx) => {
+        for (const canonical of Object.keys(links)) {
+          if (canonical.trim().startsWith("@")) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: "canonical identity labels must not start with @",
+              path: [canonical],
+            });
+          }
+        }
+      })
+      .optional(),
     resetTriggers: z.array(z.string()).optional(),
     idleMinutes: z.number().int().positive().optional(),
     reset: SessionResetConfigSchema.optional(),
