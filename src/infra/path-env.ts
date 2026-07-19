@@ -215,7 +215,10 @@ function candidateBinDirs(
   if (npmPrefix) {
     append.push(path.join(npmPrefix, "bin"));
   }
-  const miseDataDir = process.env.MISE_DATA_DIR ?? path.join(homeDir, ".local", "share", "mise");
+  const configuredMiseDataDir = process.env.MISE_DATA_DIR;
+  const miseDataDir = configuredMiseDataDir?.trim()
+    ? configuredMiseDataDir
+    : path.join(homeDir, ".local", "share", "mise");
   const miseShims = path.join(miseDataDir, "shims");
   if (isKnownPathDir(existingPathParts, miseShims)) {
     append.push(miseShims);
