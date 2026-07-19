@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
@@ -13,6 +12,15 @@ import {
   type ReviewRequest,
   type SignedReceipt,
 } from "../protocol/index.js";
+import {
+  archiveOversizedLegacySource,
+  isFileTooLargeError,
+  MAX_LEGACY_AUDIT_FILE_BYTES,
+  MAX_LEGACY_DELIVERED_FILE_BYTES,
+  MAX_LEGACY_REPLAY_FILE_BYTES,
+  MAX_LEGACY_REVIEWS_FILE_BYTES,
+  readLegacyReefFileSafely,
+} from "./doctor-legacy-io.js";
 import {
   legacyReefFileExists,
   REEF_DURABLE_LEGACY_FILENAMES,
@@ -57,8 +65,23 @@ const REEF_RUNTIME_LEGACY_FILENAMES = ["replay.jsonl", "reviews.json", "delivere
 
 type ReefAuditMigrationRecord = { pending: true; expectedEntries?: number };
 
+async function handleOversizedLegacyFile(
+  error: unknown,
+  filePath: string,
+  label: string,
+  changes: string[],
+  warnings: string[],
+): Promise<boolean> {
+  if (!isFileTooLargeError(error)) return false;
+  warnings.push(
+    `${label} exceeds safe migration size cap; archived to ${filePath}.migrated for manual recovery`,
+  );
+  await archiveOversizedLegacySource({ filePath, label, changes, warnings });
+  return true;
+}
+
 async function readLegacyReefAudit(filePath: string): Promise<AuditEntry[]> {
-  const raw = await fs.readFile(filePath, "utf8");
+  const raw = await readLegacyReefFileSafely(filePath, MAX_LEGACY_AUDIT_FILE_BYTES);
   const entries = raw
     .split("\n")
     .filter((line) => line.length > 0)
@@ -164,7 +187,7 @@ function parseLegacyReefReplayLine(value: unknown): LegacyReefReplayLogRecord {
 }
 
 async function readLegacyReefReplay(filePath: string): Promise<ReefReplayRecord[]> {
-  const raw = await fs.readFile(filePath, "utf8");
+  const raw = await readLegacyReefFileSafely(filePath, MAX_LEGACY_REPLAY_FILE_BYTES);
   const lines = raw.split("\n").filter((line) => line.length > 0);
   const records = new Map<string, ReefReplayRecord>();
   for (const [index, line] of lines.entries()) {
@@ -220,32 +243,34 @@ async function readLegacyReefReplay(filePath: string): Promise<ReefReplayRecord[
 }
 
 async function readLegacyReefReviews(filePath: string): Promise<Map<string, ReefReviewRecord>> {
-  const value = JSON.parse(await fs.readFile(filePath, "utf8")) as unknown;
+  const raw = await readLegacyReefFileSafely(filePath, MAX_LEGACY_REVIEWS_FILE_BYTES);
+  const value = JSON.parse(raw) as unknown;
   if (!isRecord(value)) {
     throw new Error("invalid Reef reviews file");
   }
   const records = new Map<string, ReefReviewRecord>();
-  for (const [digest, raw] of Object.entries(value)) {
-    if (!isRecord(raw) || !isRecord(raw.review)) {
+  for (const [digest, entry] of Object.entries(value)) {
+    if (!isRecord(entry) || !isRecord(entry.review)) {
       throw new Error(`invalid Reef review ${digest}`);
     }
-    const review = raw.review as unknown as ReviewRequest;
+    const review = entry.review as unknown as ReviewRequest;
     if (
       review.approvalDigest !== digest ||
-      (raw.approved !== undefined && typeof raw.approved !== "boolean")
+      (entry.approved !== undefined && typeof entry.approved !== "boolean")
     ) {
       throw new Error(`invalid Reef review ${digest}`);
     }
     records.set(digest, {
       review,
-      ...(typeof raw.approved === "boolean" ? { approved: raw.approved } : {}),
+      ...(typeof entry.approved === "boolean" ? { approved: entry.approved } : {}),
     });
   }
   return records;
 }
 
 async function readLegacyReefDelivered(filePath: string): Promise<string[]> {
-  const value = JSON.parse(await fs.readFile(filePath, "utf8")) as unknown;
+  const raw = await readLegacyReefFileSafely(filePath, MAX_LEGACY_DELIVERED_FILE_BYTES);
+  const value = JSON.parse(raw) as unknown;
   if (!Array.isArray(value) || value.some((id) => typeof id !== "string" || id.length === 0)) {
     throw new Error("invalid Reef delivered file");
   }
@@ -335,6 +360,10 @@ export const reefAuditStateMigration: PluginDoctorStateMigration = {
       legacy = await readLegacyReefAudit(filePath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return { changes, warnings };
+      }
+      if (await handleOversizedLegacyFile(error, filePath, "Reef audit trail", changes, warnings)) {
+        await migrationStore.delete(REEF_AUDIT_MIGRATION_KEY);
         return { changes, warnings };
       }
       warnings.push(`Failed importing Reef audit trail: ${String(error)}; left source in place`);
@@ -534,7 +563,15 @@ export const reefRuntimeStateMigration: PluginDoctorStateMigration = {
           warnings,
         });
       } catch (error) {
-        warnings.push(`Failed importing Reef replay state: ${String(error)}; left source in place`);
+        if (
+          await handleOversizedLegacyFile(error, replayPath, "Reef replay state", changes, warnings)
+        ) {
+          // oversized source handled; continue to remaining sources
+        } else {
+          warnings.push(
+            `Failed importing Reef replay state: ${String(error)}; left source in place`,
+          );
+        }
       }
     }
 
@@ -578,7 +615,13 @@ export const reefRuntimeStateMigration: PluginDoctorStateMigration = {
           warnings,
         });
       } catch (error) {
-        warnings.push(`Failed importing Reef reviews: ${String(error)}; left source in place`);
+        if (
+          await handleOversizedLegacyFile(error, reviewsPath, "Reef reviews", changes, warnings)
+        ) {
+          // oversized source handled; continue to remaining sources
+        } else {
+          warnings.push(`Failed importing Reef reviews: ${String(error)}; left source in place`);
+        }
       }
     }
 
@@ -627,9 +670,21 @@ export const reefRuntimeStateMigration: PluginDoctorStateMigration = {
           warnings,
         });
       } catch (error) {
-        warnings.push(
-          `Failed importing Reef delivered markers: ${String(error)}; left source in place`,
-        );
+        if (
+          await handleOversizedLegacyFile(
+            error,
+            deliveredPath,
+            "Reef delivered markers",
+            changes,
+            warnings,
+          )
+        ) {
+          // oversized source handled; continue to remaining sources
+        } else {
+          warnings.push(
+            `Failed importing Reef delivered markers: ${String(error)}; left source in place`,
+          );
+        }
       }
     }
     const remainingSources = (
