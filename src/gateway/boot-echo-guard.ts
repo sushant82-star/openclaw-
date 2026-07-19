@@ -10,7 +10,20 @@
 // adds a defense-in-depth substantial-echo check using the active boot prompt
 // as the comparison source. Refs #53732.
 
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+
 const MIN_ECHO_CHARS = 80;
+
+/** Thin wrapper: slices using UTF-16-safe boundaries at `[start, start+minLen)`.
+ *
+ * Unlike the raw `sliceUtf16Safe`, this returns ALL non-empty results
+ * regardless of length.  A window whose end falls between a surrogate
+ * pair expands to include the full character (length > minLen), which
+ * is fine — boot-prompt and outbound windows use the same adjusted
+ * boundaries so matching is consistent. */
+function sliceUtf16SafeMinLen(input: string, start: number, minLen: number): string {
+  return sliceUtf16Safe(input, start, start + minLen);
+}
 
 type BootEchoContext = {
   bootPrompt: string;
@@ -36,7 +49,8 @@ function getBootPromptChunks(normalizedBootPrompt: string, minLen: number): Set<
   }
   const chunks = new Set<string>();
   for (let i = 0; i <= normalizedBootPrompt.length - minLen; i += 1) {
-    chunks.add(normalizedBootPrompt.slice(i, i + minLen));
+    const chunk = sliceUtf16SafeMinLen(normalizedBootPrompt, i, minLen);
+    if (chunk) chunks.add(chunk);
   }
   chunksByLength.set(minLen, chunks);
   return chunks;
@@ -90,7 +104,8 @@ function containsSubstantialBootEcho(
   }
   const bootChunks = getBootPromptChunks(needle, minLen);
   for (let i = 0; i <= haystack.length - minLen; i += 1) {
-    if (bootChunks.has(haystack.slice(i, i + minLen))) {
+    const chunk = sliceUtf16SafeMinLen(haystack, i, minLen);
+    if (chunk && bootChunks.has(chunk)) {
       return true;
     }
   }
