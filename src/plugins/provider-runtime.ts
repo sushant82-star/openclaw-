@@ -22,6 +22,7 @@ import type { ModelProviderConfig } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { UsageProviderId } from "../infra/provider-usage.types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { DEFAULT_FAIL_OPEN_PLUGIN_HOOK_TIMEOUT_MS } from "./hooks.js";
 import { normalizeProviderModelIdWithManifest } from "./manifest-model-id-normalization.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { resolvePluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
@@ -53,7 +54,10 @@ import {
   resolveOwningPluginIdsForProviderRef,
   resolveUsageHookProviderPluginContracts,
 } from "./providers.js";
-import { getActivePluginRegistryWorkspaceDirFromState } from "./runtime-state.js";
+import {
+  getActivePluginRegistryWorkspaceDirFromState,
+  getPluginRegistryState,
+} from "./runtime-state.js";
 import { resolveRuntimeTextTransforms } from "./text-transforms.runtime.js";
 import type {
   ProviderAuthDoctorHintContext,
@@ -99,7 +103,41 @@ import type {
 } from "./types.js";
 
 const log = createSubsystemLogger("plugins/provider-runtime");
+const PROVIDER_MODEL_CATALOG_AUGMENT_TIMEOUT_MS = DEFAULT_FAIL_OPEN_PLUGIN_HOOK_TIMEOUT_MS;
 const warnedExternalAuthFallbackPluginIds = new Set<string>();
+type ProviderModelCatalogAugmentHook = NonNullable<ProviderPlugin["augmentModelCatalog"]>;
+type ProviderModelCatalogAugmentOutcome =
+  | {
+      status: "fulfilled";
+      value: Awaited<ReturnType<ProviderModelCatalogAugmentHook>>;
+    }
+  | { status: "rejected"; error: unknown }
+  | { status: "timed-out" };
+type ProviderModelCatalogAugmentInvocation = {
+  outcome: Promise<ProviderModelCatalogAugmentOutcome>;
+  timeoutWarningLogged: boolean;
+};
+type ProviderModelCatalogAugmentInFlight = {
+  hook: ProviderModelCatalogAugmentHook;
+  invocation: ProviderModelCatalogAugmentInvocation;
+};
+type ProviderModelCatalogAugmentParams = {
+  config?: OpenClawConfig;
+  workspaceDir?: string;
+  env?: NodeJS.ProcessEnv;
+  context: ProviderAugmentModelCatalogContext;
+};
+type ProviderModelCatalogAugmentScope = {
+  config: OpenClawConfig | undefined;
+  env: NodeJS.ProcessEnv;
+  registryKey: string | null;
+  registryVersion: number;
+  workspaceDir: string;
+  inFlight: Map<string, ProviderModelCatalogAugmentInFlight>;
+};
+// Retain hung calls only within one runtime/config/workspace scope so retries do
+// not overlap; a reload starts a fresh scope and can invoke replacement hooks.
+let providerModelCatalogAugmentScope: ProviderModelCatalogAugmentScope | undefined;
 
 function matchesProviderPluginRef(provider: ProviderPlugin, providerId: string): boolean {
   const normalized = normalizeProviderId(providerId);
@@ -178,9 +216,14 @@ function resetExternalAuthFallbackWarningCacheForTest(): void {
   warnedExternalAuthFallbackPluginIds.clear();
 }
 
+function resetProviderModelCatalogAugmentInFlightForTest(): void {
+  providerModelCatalogAugmentScope = undefined;
+}
+
 export const testing = {
   clearProviderRuntimePluginCacheForTest,
   resetExternalAuthFallbackWarningCacheForTest,
+  resetProviderModelCatalogAugmentInFlightForTest,
 } as const;
 
 function resolveProviderPluginsForCatalogHooks(params: {
@@ -1107,12 +1150,153 @@ export function shouldDeferProviderSyntheticProfileAuthWithPlugin(params: {
   return undefined;
 }
 
-export async function augmentModelCatalogWithProviderPlugins(params: {
-  config?: OpenClawConfig;
-  workspaceDir?: string;
-  env?: NodeJS.ProcessEnv;
+function resolveProviderModelCatalogAugmentKey(plugin: ProviderPlugin): string {
+  return `${plugin.pluginId ?? plugin.id}\0${plugin.id}`;
+}
+
+function resolveProviderModelCatalogAugmentInFlight(
+  params: ProviderModelCatalogAugmentParams,
+): Map<string, ProviderModelCatalogAugmentInFlight> {
+  const registryState = getPluginRegistryState();
+  const config = params.config ?? params.context.config;
+  const env = params.env ?? params.context.env;
+  const workspaceDir =
+    params.workspaceDir ??
+    params.context.workspaceDir ??
+    getActivePluginRegistryWorkspaceDirFromState() ??
+    "";
+  const registryKey = registryState?.key ?? null;
+  const registryVersion = registryState?.activeVersion ?? 0;
+  const current = providerModelCatalogAugmentScope;
+  if (
+    current &&
+    current.config === config &&
+    current.env === env &&
+    current.registryKey === registryKey &&
+    current.registryVersion === registryVersion &&
+    current.workspaceDir === workspaceDir
+  ) {
+    return current.inFlight;
+  }
+
+  const inFlight = new Map<string, ProviderModelCatalogAugmentInFlight>();
+  providerModelCatalogAugmentScope = {
+    config,
+    env,
+    registryKey,
+    registryVersion,
+    workspaceDir,
+    inFlight,
+  };
+  return inFlight;
+}
+
+function resolveProviderModelCatalogAugmentInvocation(params: {
+  inFlight: Map<string, ProviderModelCatalogAugmentInFlight>;
+  plugin: ProviderPlugin;
+  hook: ProviderModelCatalogAugmentHook;
   context: ProviderAugmentModelCatalogContext;
-}) {
+}): ProviderModelCatalogAugmentInvocation {
+  const key = resolveProviderModelCatalogAugmentKey(params.plugin);
+  const existing = params.inFlight.get(key);
+  if (existing?.hook === params.hook) {
+    return existing.invocation;
+  }
+  if (existing) {
+    params.inFlight.delete(key);
+  }
+
+  const settlement = Promise.resolve()
+    .then(() => params.hook(params.context))
+    .then(
+      (value): ProviderModelCatalogAugmentOutcome => ({ status: "fulfilled", value }),
+      (error: unknown): ProviderModelCatalogAugmentOutcome => ({ status: "rejected", error }),
+    );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const interrupted = new Promise<ProviderModelCatalogAugmentOutcome>((resolve) => {
+    timer = setTimeout(
+      () => resolve({ status: "timed-out" }),
+      PROVIDER_MODEL_CATALOG_AUGMENT_TIMEOUT_MS,
+    );
+  });
+  const invocation = {
+    outcome: Promise.race([settlement, interrupted]).finally(() => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    }),
+    timeoutWarningLogged: false,
+  } satisfies ProviderModelCatalogAugmentInvocation;
+  params.inFlight.set(key, { hook: params.hook, invocation });
+  void settlement.then(() => {
+    if (params.inFlight.get(key)?.invocation === invocation) {
+      params.inFlight.delete(key);
+    }
+  });
+  return invocation;
+}
+
+/** Runs bounded hooks for callers that explicitly accept incomplete catalog rows. */
+export async function augmentModelCatalogWithProviderPluginsDegraded(
+  params: ProviderModelCatalogAugmentParams,
+) {
+  const supplemental = [] as ProviderAugmentModelCatalogContext["entries"];
+  let authoritative = true;
+  const inFlight = resolveProviderModelCatalogAugmentInFlight(params);
+  // Start degraded hooks together so one deadline window bounds discovery, then consume
+  // outcomes in plugin order to preserve deterministic rows, diagnostics, and error precedence.
+  const pending = resolveProviderPluginsForCatalogHooks(params).flatMap((plugin) => {
+    const hook = plugin.augmentModelCatalog;
+    if (!hook) {
+      return [];
+    }
+    const invocation = resolveProviderModelCatalogAugmentInvocation({
+      inFlight,
+      plugin,
+      hook,
+      context: params.context,
+    });
+    return [{ invocation, plugin }];
+  });
+  const outcomes = await Promise.all(pending.map(({ invocation }) => invocation.outcome));
+  let firstRejection: { error: unknown } | undefined;
+  for (const [index, outcome] of outcomes.entries()) {
+    const pendingItem = pending[index];
+    if (!pendingItem) {
+      continue;
+    }
+    const { invocation, plugin } = pendingItem;
+    if (outcome.status === "rejected") {
+      firstRejection ??= { error: outcome.error };
+      continue;
+    }
+    if (outcome.status === "timed-out") {
+      authoritative = false;
+      if (!invocation.timeoutWarningLogged) {
+        invocation.timeoutWarningLogged = true;
+        const pluginId = plugin.pluginId ?? plugin.id;
+        log.warn(
+          `Provider plugin "${sanitizeForLog(pluginId)}" augmentModelCatalog hook timed out after ${PROVIDER_MODEL_CATALOG_AUGMENT_TIMEOUT_MS}ms; skipping hook and continuing degraded catalog discovery`,
+        );
+      }
+      continue;
+    }
+    const next = outcome.value;
+    if (!next || next.length === 0) {
+      continue;
+    }
+    supplemental.push(...next);
+  }
+  if (firstRejection) {
+    throw firstRejection.error;
+  }
+  return { entries: supplemental, authoritative };
+}
+
+export async function augmentModelCatalogWithProviderPlugins(
+  params: ProviderModelCatalogAugmentParams,
+) {
   const supplemental = [] as ProviderAugmentModelCatalogContext["entries"];
   for (const plugin of resolveProviderPluginsForCatalogHooks(params)) {
     const next = await plugin.augmentModelCatalog?.(params.context);

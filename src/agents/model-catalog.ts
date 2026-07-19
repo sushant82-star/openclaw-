@@ -21,7 +21,10 @@ import {
 } from "../plugins/manifest-contract-eligibility.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
-import { augmentModelCatalogWithProviderPlugins } from "../plugins/provider-runtime.runtime.js";
+import {
+  augmentModelCatalogWithProviderPlugins,
+  augmentModelCatalogWithProviderPluginsDegraded,
+} from "../plugins/provider-runtime.runtime.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { resolveDefaultAgentDir } from "./agent-scope.js";
 import { ensureAuthProfileStoreWithoutExternalProfiles } from "./auth-profiles.js";
@@ -92,6 +95,8 @@ export type LoadModelCatalogParams = {
   useCache?: boolean;
   cacheOnly?: boolean;
   readOnly?: boolean;
+  /** Exact by default; degraded mode is only for callers designed to accept omitted rows. */
+  providerCatalogMode?: "exact" | "degraded";
   metadataSnapshot?: PluginMetadataSnapshot;
   workspaceDir?: string;
 };
@@ -688,6 +693,7 @@ export async function loadModelCatalogSnapshot(
       : EMPTY_DEGRADED_MODEL_CATALOG_SNAPSHOT;
   }
   const readOnly = params?.readOnly === true;
+  const degradedProviderCatalog = params?.providerCatalogMode === "degraded";
   if (readOnly) {
     try {
       return await loadReadOnlyPersistedModelCatalog(params);
@@ -701,14 +707,15 @@ export async function loadModelCatalogSnapshot(
     modelCatalogPromise = null;
     modelCatalogGeneration += 1;
   }
-  const useSharedCache = !readOnly && !params?.metadataSnapshot;
+  const useSharedCache = !readOnly && !params?.metadataSnapshot && !degradedProviderCatalog;
   if (useSharedCache && modelCatalogPromise) {
     return modelCatalogPromise;
   }
 
-  const loadCatalog = async () => {
+  const loadCatalog = async (): Promise<ModelCatalogSnapshot> => {
     const models: ModelCatalogEntry[] = [];
     const routeVariants = createModelCatalogRouteVariantCollector();
+    let catalogAuthoritative = true;
     const cfg = params?.config ?? getRuntimeConfig();
     const timingEnabled = isDiagnosticFlagEnabled("ingress.timing", cfg);
     const startMs = timingEnabled ? Date.now() : 0;
@@ -891,7 +898,7 @@ export async function loadModelCatalogSnapshot(
           providerId?.trim()
             ? resolveProviderApiKeyForProvider(providerId)
             : { apiKey: undefined, discoveryApiKey: undefined };
-        const supplemental = await augmentModelCatalogWithProviderPlugins({
+        const augmentationParams = {
           config: cfg,
           workspaceDir,
           env: process.env,
@@ -903,7 +910,15 @@ export async function loadModelCatalogSnapshot(
             resolveProviderApiKey,
             entries: augmentEntries ?? [...models],
           },
-        });
+        };
+        const augmentation = degradedProviderCatalog
+          ? await augmentModelCatalogWithProviderPluginsDegraded(augmentationParams)
+          : {
+              entries: await augmentModelCatalogWithProviderPlugins(augmentationParams),
+              authoritative: true,
+            };
+        const supplemental = augmentation.entries;
+        catalogAuthoritative = augmentation.authoritative;
         if (supplemental.length > 0) {
           const normalizedSupplemental: ModelCatalogEntry[] = [];
           for (const entry of supplemental) {
@@ -932,9 +947,8 @@ export async function loadModelCatalogSnapshot(
           modelCatalogPromise = null;
         }
       }
-
-      const snapshot = createModelCatalogSnapshot(models, routeVariants);
-      if (!readOnly) {
+      const snapshot = createModelCatalogSnapshot(models, routeVariants, catalogAuthoritative);
+      if (!readOnly && catalogAuthoritative) {
         writeCachedAgentModelCatalog({
           agentDir,
           catalogKey,
@@ -960,7 +974,7 @@ export async function loadModelCatalogSnapshot(
     }
   };
 
-  if (readOnly || params?.metadataSnapshot) {
+  if (readOnly || params?.metadataSnapshot || degradedProviderCatalog) {
     return loadCatalog();
   }
 
@@ -968,6 +982,7 @@ export async function loadModelCatalogSnapshot(
   const publishedPromise = loadCatalog().then((snapshot) => {
     if (
       snapshot.entries.length > 0 &&
+      snapshot.authoritative !== false &&
       modelCatalogGeneration === loadGeneration &&
       modelCatalogPromise === publishedPromise
     ) {

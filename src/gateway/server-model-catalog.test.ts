@@ -14,6 +14,7 @@ import {
 type LoadModelCatalogForTest = (params: {
   config: OpenClawConfig;
   readOnly?: boolean;
+  providerCatalogMode?: "exact" | "degraded";
 }) => Promise<GatewayModelChoice[]>;
 
 function model(id: string): GatewayModelChoice {
@@ -113,6 +114,7 @@ describe("loadGatewayModelCatalog", () => {
     expect(loadModelCatalog).toHaveBeenNthCalledWith(2, {
       config: getConfig(),
       readOnly: false,
+      providerCatalogMode: "exact",
     });
   });
 

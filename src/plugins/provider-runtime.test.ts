@@ -1,6 +1,7 @@
 /** Exercises provider runtime loading, ordering, and manifest-backed discovery paths. */
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import type { ModelProviderConfig, OpenClawConfig } from "../config/types.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import type { ProviderRuntimeModel } from "./provider-runtime-model.types.js";
@@ -54,6 +55,7 @@ const resolveBundledProviderPolicySurfaceMock = vi.fn<ResolveBundledProviderPoli
 const providerRuntimeWarnMock = vi.fn();
 
 let augmentModelCatalogWithProviderPlugins: typeof import("./provider-runtime.js").augmentModelCatalogWithProviderPlugins;
+let augmentModelCatalogWithProviderPluginsDegraded: typeof import("./provider-runtime.js").augmentModelCatalogWithProviderPluginsDegraded;
 let buildProviderAuthDoctorHintWithPlugin: typeof import("./provider-runtime.js").buildProviderAuthDoctorHintWithPlugin;
 let buildProviderMissingAuthMessageWithPlugin: typeof import("./provider-runtime.js").buildProviderMissingAuthMessageWithPlugin;
 let buildProviderUnknownModelHintWithPlugin: typeof import("./provider-runtime.js").buildProviderUnknownModelHintWithPlugin;
@@ -322,6 +324,7 @@ describe("provider-runtime", () => {
     }));
     ({
       augmentModelCatalogWithProviderPlugins,
+      augmentModelCatalogWithProviderPluginsDegraded,
       buildProviderAuthDoctorHintWithPlugin,
       buildProviderMissingAuthMessageWithPlugin,
       buildProviderUnknownModelHintWithPlugin,
@@ -379,6 +382,7 @@ describe("provider-runtime", () => {
     resetPluginRuntimeStateForTest();
     providerRuntimeTesting.clearProviderRuntimePluginCacheForTest();
     providerRuntimeTesting.resetExternalAuthFallbackWarningCacheForTest();
+    providerRuntimeTesting.resetProviderModelCatalogAugmentInFlightForTest();
     resolvePluginProvidersMock.mockReset();
     resolvePluginProvidersMock.mockReturnValue([]);
     isPluginProvidersLoadInFlightMock.mockReset();
@@ -1093,6 +1097,255 @@ describe("provider-runtime", () => {
 
     expect(resolveCatalogHookProviderPluginIdsMock).toHaveBeenCalledTimes(2);
     expect(resolvePluginProvidersMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps exact catalog hooks pending instead of returning partial rows", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveHung!: (entries: ModelCatalogEntry[]) => void;
+      const hungCatalog = new Promise<ModelCatalogEntry[]>((resolve) => {
+        resolveHung = resolve;
+      });
+      const healthyHook = vi.fn(() => [
+        { provider: "healthy", id: "healthy-model", name: "Healthy Model" },
+      ]);
+      resolveCatalogHookProviderPluginIdsMock.mockReturnValue(["hung-plugin", "healthy-plugin"]);
+      resolvePluginProvidersMock.mockReturnValue([
+        createOpenAiCatalogProviderPlugin({
+          id: "hung",
+          pluginId: "hung-plugin",
+          augmentModelCatalog: () => hungCatalog,
+        }),
+        createOpenAiCatalogProviderPlugin({
+          id: "healthy",
+          pluginId: "healthy-plugin",
+          augmentModelCatalog: healthyHook,
+        }),
+      ]);
+
+      let settled = false;
+      const catalogLoad = augmentModelCatalogWithProviderPlugins({
+        env: process.env,
+        context: { env: process.env, entries: [] },
+      });
+      void catalogLoad.finally(() => {
+        settled = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(settled).toBe(false);
+      expect(healthyHook).not.toHaveBeenCalled();
+      expect(providerRuntimeWarnMock).not.toHaveBeenCalled();
+
+      resolveHung([]);
+      await expect(catalogLoad).resolves.toEqual([
+        { provider: "healthy", id: "healthy-model", name: "Healthy Model" },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds degraded hooks concurrently and preserves plugin order", async () => {
+    vi.useFakeTimers();
+    try {
+      const firstHealthyHook = vi.fn(() => [
+        { provider: "healthy-one", id: "first-model", name: "First Model" },
+      ]);
+      const secondHealthyHook = vi.fn(() => [
+        { provider: "healthy-two", id: "second-model", name: "Second Model" },
+      ]);
+      resolveCatalogHookProviderPluginIdsMock.mockReturnValue([
+        "hung-plugin-one",
+        "hung-plugin-two",
+        "healthy-plugin-one",
+        "healthy-plugin-two",
+      ]);
+      resolvePluginProvidersMock.mockReturnValue([
+        createOpenAiCatalogProviderPlugin({
+          id: "hung-one",
+          pluginId: "hung-plugin-one\nWARN forged",
+          augmentModelCatalog: () => new Promise(() => {}),
+        }),
+        createOpenAiCatalogProviderPlugin({
+          id: "hung-two",
+          pluginId: "hung-plugin-two",
+          augmentModelCatalog: () => new Promise(() => {}),
+        }),
+        createOpenAiCatalogProviderPlugin({
+          id: "healthy-one",
+          pluginId: "healthy-plugin-one",
+          augmentModelCatalog: firstHealthyHook,
+        }),
+        createOpenAiCatalogProviderPlugin({
+          id: "healthy-two",
+          pluginId: "healthy-plugin-two",
+          augmentModelCatalog: secondHealthyHook,
+        }),
+      ]);
+
+      const catalogLoad = augmentModelCatalogWithProviderPluginsDegraded({
+        env: process.env,
+        context: { env: process.env, entries: [] },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(firstHealthyHook).toHaveBeenCalledTimes(1);
+      expect(secondHealthyHook).toHaveBeenCalledTimes(1);
+      expect(providerRuntimeWarnMock).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(catalogLoad).resolves.toEqual({
+        entries: [
+          { provider: "healthy-one", id: "first-model", name: "First Model" },
+          { provider: "healthy-two", id: "second-model", name: "Second Model" },
+        ],
+        authoritative: false,
+      });
+      expect(providerRuntimeWarnMock).toHaveBeenCalledTimes(2);
+      const warning = firstMockStringArg(providerRuntimeWarnMock, "provider warning");
+      expect(warning).toContain('Provider plugin "hung-plugin-oneWARN forged"');
+      expect(warning).toContain("continuing degraded catalog discovery");
+      expect(warning).not.toContain("\n");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not overlap a timed-out degraded hook across retries", async () => {
+    vi.useFakeTimers();
+    try {
+      const hungHook = vi.fn(() => new Promise<never>(() => {}));
+      resolveCatalogHookProviderPluginIdsMock.mockReturnValue(["hung-plugin"]);
+      resolvePluginProvidersMock.mockReturnValue([
+        createOpenAiCatalogProviderPlugin({
+          id: "hung",
+          pluginId: "hung-plugin",
+          augmentModelCatalog: hungHook,
+        }),
+      ]);
+      const loadCatalog = () =>
+        augmentModelCatalogWithProviderPluginsDegraded({
+          env: process.env,
+          context: { env: process.env, entries: [] },
+        });
+
+      const firstLoad = loadCatalog();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(firstLoad).resolves.toEqual({ entries: [], authoritative: false });
+      await expect(loadCatalog()).resolves.toEqual({ entries: [], authoritative: false });
+
+      expect(hungHook).toHaveBeenCalledTimes(1);
+      expect(providerRuntimeWarnMock).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retires timed-out degraded hooks after a plugin reload", async () => {
+    vi.useFakeTimers();
+    try {
+      const config = {} as OpenClawConfig;
+      const healthyEntry = { provider: "healthy", id: "healthy-model", name: "Healthy Model" };
+      setActivePluginRegistry(
+        createEmptyPluginRegistry(),
+        "generation-one",
+        "default",
+        "/tmp/work",
+      );
+      resolveCatalogHookProviderPluginIdsMock.mockReturnValue(["catalog-plugin"]);
+      resolvePluginProvidersMock.mockReturnValue([
+        createOpenAiCatalogProviderPlugin({
+          id: "catalog-provider",
+          pluginId: "catalog-plugin",
+          augmentModelCatalog: () => new Promise(() => {}),
+        }),
+      ]);
+
+      const firstLoad = augmentModelCatalogWithProviderPluginsDegraded({
+        config,
+        env: process.env,
+        context: { config, env: process.env, entries: [] },
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(firstLoad).resolves.toEqual({ entries: [], authoritative: false });
+
+      const replacementHook = vi.fn(() => [healthyEntry]);
+      setActivePluginRegistry(
+        createEmptyPluginRegistry(),
+        "generation-two",
+        "default",
+        "/tmp/work",
+      );
+      resolvePluginProvidersMock.mockReturnValue([
+        createOpenAiCatalogProviderPlugin({
+          id: "catalog-provider",
+          pluginId: "catalog-plugin",
+          augmentModelCatalog: replacementHook,
+        }),
+      ]);
+
+      await expect(
+        augmentModelCatalogWithProviderPluginsDegraded({
+          config,
+          env: process.env,
+          context: { config, env: process.env, entries: [] },
+        }),
+      ).resolves.toEqual({ entries: [healthyEntry], authoritative: true });
+      expect(replacementHook).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("propagates degraded hook errors after later deadlines settle", async () => {
+    vi.useFakeTimers();
+    try {
+      const failure = new Error("catalog hook failed");
+      const laterHook = vi.fn(() => new Promise<never>(() => {}));
+      resolveCatalogHookProviderPluginIdsMock.mockReturnValue(["broken-plugin", "later-plugin"]);
+      resolvePluginProvidersMock.mockReturnValue([
+        createOpenAiCatalogProviderPlugin({
+          id: "broken",
+          pluginId: "broken-plugin",
+          augmentModelCatalog: async () => {
+            throw failure;
+          },
+        }),
+        createOpenAiCatalogProviderPlugin({
+          id: "later",
+          pluginId: "later-plugin",
+          augmentModelCatalog: laterHook,
+        }),
+      ]);
+
+      let settled = false;
+      let rejection: unknown;
+      void augmentModelCatalogWithProviderPluginsDegraded({
+        env: process.env,
+        context: { env: process.env, entries: [] },
+      }).then(
+        () => {
+          settled = true;
+        },
+        (error: unknown) => {
+          settled = true;
+          rejection = error;
+        },
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(laterHook).toHaveBeenCalledTimes(1);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(settled).toBe(true);
+      expect(rejection).toBe(failure);
+      expect(providerRuntimeWarnMock).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("returns provider-prepared runtime auth for the matched provider", async () => {

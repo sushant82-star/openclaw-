@@ -5,6 +5,8 @@ type ProviderRuntimeModule = typeof import("./provider-runtime.js");
 
 type AugmentModelCatalogWithProviderPlugins =
   ProviderRuntimeModule["augmentModelCatalogWithProviderPlugins"];
+type AugmentModelCatalogWithProviderPluginsDegraded =
+  ProviderRuntimeModule["augmentModelCatalogWithProviderPluginsDegraded"];
 type BuildProviderAuthDoctorHintWithPlugin =
   ProviderRuntimeModule["buildProviderAuthDoctorHintWithPlugin"];
 type FormatProviderAuthProfileApiKeyWithPlugin =
@@ -29,6 +31,14 @@ export async function augmentModelCatalogWithProviderPlugins(
 ): Promise<Awaited<ReturnType<AugmentModelCatalogWithProviderPlugins>>> {
   const runtime = await loadProviderRuntime();
   return runtime.augmentModelCatalogWithProviderPlugins(...args);
+}
+
+/** Lazily runs bounded provider hooks for callers that accept a degraded catalog. */
+export async function augmentModelCatalogWithProviderPluginsDegraded(
+  ...args: Parameters<AugmentModelCatalogWithProviderPluginsDegraded>
+): Promise<Awaited<ReturnType<AugmentModelCatalogWithProviderPluginsDegraded>>> {
+  const runtime = await loadProviderRuntime();
+  return runtime.augmentModelCatalogWithProviderPluginsDegraded(...args);
 }
 
 /** Lazily builds doctor hint text for provider auth problems. */
