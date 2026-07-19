@@ -286,7 +286,8 @@ export function readPluginSdkSurfaceBudgets(env = process.env) {
       // +2: upstream-link registry write/delete for harness-owned session forks.
       // Harvest: mention-pattern schemas and helper exports -3.
       // +1: config-backed main-session resolver for Gateway-hosted plugin services.
-      8180,
+      // Net +1: public session catalog locator types after the protocol cleanup harvest.
+      8181,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
