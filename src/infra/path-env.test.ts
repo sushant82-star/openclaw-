@@ -188,6 +188,39 @@ describe("ensureOpenClawCliOnPath", () => {
     expectPathsAfter(updated, "/usr/bin", [shimsDir]);
   });
 
+  it("uses the default mise data directory when MISE_DATA_DIR is blank", () => {
+    const { tmp, appCli } = setupAppCliRoot("case-blank-mise");
+    const shimsDir = path.join(tmp, ".local", "share", "mise", "shims");
+    setDir(shimsDir);
+    process.env.MISE_DATA_DIR = "   ";
+    resetBootstrapEnv();
+
+    const updated = bootstrapPath({
+      execPath: appCli,
+      cwd: tmp,
+      homeDir: tmp,
+      platform: "darwin",
+    });
+    expectPathsAfter(updated, "/usr/bin", [shimsDir]);
+  });
+
+  it("preserves a nonblank MISE_DATA_DIR verbatim", () => {
+    const { tmp, appCli } = setupAppCliRoot("case-literal-mise");
+    const miseDataDir = path.join(tmp, "mise ");
+    const shimsDir = path.join(miseDataDir, "shims");
+    setDir(shimsDir);
+    process.env.MISE_DATA_DIR = miseDataDir;
+    resetBootstrapEnv();
+
+    const updated = bootstrapPath({
+      execPath: appCli,
+      cwd: tmp,
+      homeDir: tmp,
+      platform: "darwin",
+    });
+    expectPathsAfter(updated, "/usr/bin", [shimsDir]);
+  });
+
   it.each([
     {
       name: "explicit option",
