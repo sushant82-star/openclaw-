@@ -443,6 +443,39 @@ describe("gateway url override hardening", () => {
     }
   });
 
+  it("forwards independent control and transcript ownership to gateway sends", async () => {
+    const result = await sendThreadChatGatewayMessage({
+      agentId: "controller",
+      requesterSessionKey: "agent:controller:main",
+      mirror: {
+        agentId: "transcript",
+        sessionKey: "agent:transcript:threadchat:channel:town-square",
+      },
+    });
+
+    expect(result.params).toMatchObject({
+      agentId: "controller",
+      requesterSessionKey: "agent:controller:main",
+      mirrorAgentId: "transcript",
+      sessionKey: "agent:transcript:threadchat:channel:town-square",
+    });
+  });
+
+  it("derives an omitted transcript owner from the mirror session key", async () => {
+    const result = await sendThreadChatGatewayMessage({
+      agentId: "controller",
+      mirror: {
+        sessionKey: "agent:transcript:threadchat:channel:town-square",
+      },
+    });
+
+    expect(result.params).toMatchObject({
+      agentId: "controller",
+      mirrorAgentId: "transcript",
+      sessionKey: "agent:transcript:threadchat:channel:town-square",
+    });
+  });
+
   it("forwards buffer metadata for gateway delivery-mode sends", async () => {
     const buffer = Buffer.from("gateway delivery bytes").toString("base64");
     const result = await sendThreadChatGatewayMessage({

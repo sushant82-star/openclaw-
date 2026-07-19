@@ -162,6 +162,71 @@ describe("sendMessage", () => {
     expectRecordFields(deliveryParams.session, { agentId: "work" }, "outbound session");
   });
 
+  it("rejects requester and mirror pair mismatches before channel resolution", async () => {
+    await expect(
+      sendMessage({
+        cfg: {},
+        channel: "forum",
+        to: "123456",
+        content: "hi",
+        agentId: "work",
+        requesterSessionKey: "agent:main:forum:group:ops",
+      }),
+    ).rejects.toThrow(
+      'sendMessage agentId "work" does not match requester session key agent "main"',
+    );
+
+    await expect(
+      sendMessage({
+        cfg: {},
+        channel: "forum",
+        to: "123456",
+        content: "hi",
+        mirror: {
+          agentId: "work",
+          sessionKey: "agent:main:forum:dm:123456",
+        },
+      }),
+    ).rejects.toThrow('sendMessage agentId "work" does not match mirror session key agent "main"');
+
+    expect(mocks.getChannelPlugin).not.toHaveBeenCalled();
+    expect(mocks.resolveOutboundTarget).not.toHaveBeenCalled();
+    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+  });
+
+  it("keeps media, control, policy, and transcript ownership independent", async () => {
+    await sendMessage({
+      cfg: {},
+      channel: "forum",
+      to: "123456",
+      content: "hi",
+      agentId: "controller",
+      mirror: {
+        agentId: "transcript",
+        sessionKey: "agent:transcript:forum:dm:123456",
+      },
+    });
+
+    const deliveryParams = expectDeliveryCallFields({});
+    expectRecordFields(
+      deliveryParams.session,
+      {
+        agentId: "controller",
+        policyKey: "agent:transcript:forum:dm:123456",
+      },
+      "outbound session",
+    );
+    expect(requireRecord(deliveryParams.session, "outbound session").key).toBeUndefined();
+    expectRecordFields(
+      deliveryParams.mirror,
+      {
+        agentId: "transcript",
+        sessionKey: "agent:transcript:forum:dm:123456",
+      },
+      "outbound mirror",
+    );
+  });
+
   it("forwards requesterSenderId into the outbound delivery session", async () => {
     await sendMessage({
       cfg: {},
@@ -177,7 +242,7 @@ describe("sendMessage", () => {
     expectRecordFields(
       expectDeliveryCallFields({}).session,
       {
-        key: "agent:main:forum:group:ops",
+        policyKey: "agent:main:forum:group:ops",
         requesterSenderId: "attacker",
       },
       "outbound session",
@@ -201,7 +266,7 @@ describe("sendMessage", () => {
     expectRecordFields(
       expectDeliveryCallFields({}).session,
       {
-        key: "agent:main:forum:group:ops",
+        policyKey: "agent:main:forum:group:ops",
         requesterSenderName: "Alice",
         requesterSenderUsername: "alice_u",
         requesterSenderE164: "+15551234567",
@@ -230,6 +295,7 @@ describe("sendMessage", () => {
       deliveryParams.session,
       {
         key: "agent:main:directchat:group:ops",
+        policyKey: "agent:main:forum:dm:123456",
         conversationType: "group",
         conversationKind: "channel",
         requesterAccountId: "work",

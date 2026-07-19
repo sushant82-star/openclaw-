@@ -2047,12 +2047,14 @@ public struct SendParams: Codable, Sendable {
     public let channel: String?
     public let accountid: String?
     public let agentid: String?
+    public let requestersessionkey: String?
     public let replytoid: String?
     public let threadid: String?
     public let forcedocument: Bool?
     public let silent: Bool?
     public let parsemode: String?
     public let sessionkey: String?
+    public let mirroragentid: String?
     public let idempotencykey: String
 
     public init(
@@ -2068,12 +2070,14 @@ public struct SendParams: Codable, Sendable {
         channel: String? = nil,
         accountid: String? = nil,
         agentid: String? = nil,
+        requestersessionkey: String? = nil,
         replytoid: String? = nil,
         threadid: String? = nil,
         forcedocument: Bool? = nil,
         silent: Bool? = nil,
         parsemode: String? = nil,
         sessionkey: String? = nil,
+        mirroragentid: String? = nil,
         idempotencykey: String)
     {
         self.to = to
@@ -2088,12 +2092,14 @@ public struct SendParams: Codable, Sendable {
         self.channel = channel
         self.accountid = accountid
         self.agentid = agentid
+        self.requestersessionkey = requestersessionkey
         self.replytoid = replytoid
         self.threadid = threadid
         self.forcedocument = forcedocument
         self.silent = silent
         self.parsemode = parsemode
         self.sessionkey = sessionkey
+        self.mirroragentid = mirroragentid
         self.idempotencykey = idempotencykey
     }
 
@@ -2110,12 +2116,14 @@ public struct SendParams: Codable, Sendable {
         case channel
         case accountid = "accountId"
         case agentid = "agentId"
+        case requestersessionkey = "requesterSessionKey"
         case replytoid = "replyToId"
         case threadid = "threadId"
         case forcedocument = "forceDocument"
         case silent
         case parsemode = "parseMode"
         case sessionkey = "sessionKey"
+        case mirroragentid = "mirrorAgentId"
         case idempotencykey = "idempotencyKey"
     }
 }

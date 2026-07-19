@@ -12,6 +12,7 @@ import {
   ConversationTurnParamsSchema,
   ConversationTurnResultSchema,
   MessageActionParamsSchema,
+  SendParamsSchema,
 } from "./agent.js";
 
 /**
@@ -146,6 +147,34 @@ describe("MessageActionParamsSchema", () => {
           currentChannelId: "!room:example.org",
           currentChatType: "direct",
         },
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("SendParamsSchema", () => {
+  it("accepts independent control and transcript ownership fields", () => {
+    expect(
+      Value.Check(SendParamsSchema, {
+        to: "channel:C1",
+        message: "hello",
+        agentId: "controller",
+        requesterSessionKey: "agent:controller:main",
+        mirrorAgentId: "transcript",
+        sessionKey: "agent:transcript:slack:channel:C1",
+        idempotencyKey: "send-pairwise-1",
+      }),
+    ).toBe(true);
+  });
+
+  it("rejects empty additive ownership fields", () => {
+    expect(
+      Value.Check(SendParamsSchema, {
+        to: "channel:C1",
+        message: "hello",
+        requesterSessionKey: "",
+        mirrorAgentId: "",
+        idempotencyKey: "send-pairwise-empty",
       }),
     ).toBe(false);
   });

@@ -417,6 +417,61 @@ describe("deliverOutboundPayloads", () => {
     expect(results).toEqual([{ channel: "matrix", messageId: "m1", roomId: "!room:example" }]);
   });
 
+  it("rejects mismatched session ownership before queue or platform I/O", async () => {
+    const events: TrustedMessageAuditEvent[] = [];
+    const unsubscribe = onTrustedMessageAuditEvent((event) => events.push(event));
+    const sendMatrix = vi.fn().mockResolvedValue({ messageId: "m1", roomId: "!room:example" });
+
+    try {
+      await expect(
+        deliverOutboundPayloads({
+          cfg: matrixChunkConfig,
+          channel: "matrix",
+          to: "!room:example",
+          payloads: [{ text: "hello" }],
+          deps: { matrix: sendMatrix },
+          session: {
+            agentId: "work",
+            key: "agent:main:matrix:room:ops",
+          },
+        }),
+      ).rejects.toThrow(
+        'deliverOutboundPayloads agentId "work" does not match session key agent "main"',
+      );
+    } finally {
+      unsubscribe();
+    }
+
+    expect(queueMocks.enqueueDelivery).not.toHaveBeenCalled();
+    expect(queueMocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+    expect(sendMatrix).not.toHaveBeenCalled();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ outcome: "failed", failureStage: "queue" });
+  });
+
+  it("keeps control, policy, and transcript ownership independent when each pair is valid", async () => {
+    const sendMatrix = vi.fn().mockResolvedValue({ messageId: "m1", roomId: "!room:example" });
+
+    await deliverOutboundPayloads({
+      cfg: matrixChunkConfig,
+      channel: "matrix",
+      to: "!room:example",
+      payloads: [{ text: "hello" }],
+      deps: { matrix: sendMatrix },
+      session: {
+        agentId: "controller",
+        key: "agent:controller:acp:spawned",
+        policyKey: "agent:policy-owner:matrix:room:ops",
+      },
+      mirror: {
+        agentId: "transcript",
+        sessionKey: "agent:transcript:matrix:room:ops",
+      },
+    });
+
+    expect(sendMatrix).toHaveBeenCalledOnce();
+  });
+
   it("reports unsupported durable final delivery when required capabilities are missing", async () => {
     setActivePluginRegistry(
       createTestRegistry([

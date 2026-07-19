@@ -43,6 +43,10 @@ import {
 } from "../../infra/outbound/payloads.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
 import {
+  validateAgentSessionOwnerPair,
+  validateAgentSessionOwnerPairs,
+} from "../../infra/outbound/session-owner.js";
+import {
   beginTerminalSourceReplyDelivery,
   cancelTerminalSourceReplyDelivery,
   mirrorDeliveredSourceReplyToTranscript,
@@ -416,6 +420,20 @@ function createGatewayInflightUnavailableFailure(params: {
   };
 }
 
+function createGatewayInflightInvalidRequestFailure(params: {
+  context: GatewayRequestContext;
+  dedupeKey: string;
+  message: string;
+}): InflightResult {
+  const error = errorShape(ErrorCodes.INVALID_REQUEST, params.message);
+  cacheGatewayDedupeFailure({
+    context: params.context,
+    dedupeKey: params.dedupeKey,
+    error,
+  });
+  return { ok: false, error };
+}
+
 async function mirrorDeliveredSourceReplyToTranscriptBestEffort(params: {
   context: GatewayRequestContext;
   mirror: Parameters<typeof mirrorDeliveredSourceReplyToTranscript>[0];
@@ -513,6 +531,20 @@ export const sendHandlers: GatewayRequestHandlers = {
     }
     const { dedupeKey, inflightMap } = inflight;
     const work = (async (): Promise<InflightResult> => {
+      const sessionKey = normalizeOptionalString(request.sessionKey) ?? undefined;
+      const explicitAgentId = normalizeOptionalString(request.agentId);
+      const ownership = validateAgentSessionOwnerPair({
+        ownerLabel: "message.action",
+        agentId: explicitAgentId,
+        sessionKey,
+      });
+      if (!ownership.ok) {
+        return createGatewayInflightInvalidRequestFailure({
+          context,
+          dedupeKey,
+          message: ownership.error.message,
+        });
+      }
       const resolvedChannel = await resolveRequestedChannel({
         requestChannel: request.channel,
         unsupportedMessage: (input) => `unsupported channel: ${input}`,
@@ -536,9 +568,8 @@ export const sendHandlers: GatewayRequestHandlers = {
       }
 
       try {
-        const sessionKey = normalizeOptionalString(request.sessionKey) ?? undefined;
         const agentId =
-          normalizeOptionalString(request.agentId) ??
+          explicitAgentId ??
           (sessionKey ? resolveSessionAgentId({ sessionKey, config: cfg }) : undefined);
         const accountId = normalizeOptionalString(request.accountId) ?? undefined;
         if (request.action === "send") {
@@ -662,12 +693,14 @@ export const sendHandlers: GatewayRequestHandlers = {
       channel?: string;
       accountId?: string;
       agentId?: string;
+      requesterSessionKey?: string;
       replyToId?: string;
       threadId?: string;
       forceDocument?: boolean;
       silent?: boolean;
       parseMode?: "HTML";
       sessionKey?: string;
+      mirrorAgentId?: string;
       idempotencyKey: string;
     };
     const inflight = resolveGatewayInflightRequest({
@@ -703,6 +736,51 @@ export const sendHandlers: GatewayRequestHandlers = {
     const threadId = normalizeOptionalString(request.threadId);
 
     const work = (async (): Promise<InflightResult> => {
+      const providedMirrorSessionKey =
+        normalizeSessionKeyPreservingOpaquePeerIds(request.sessionKey) || undefined;
+      const providedRequesterSessionKey =
+        normalizeSessionKeyPreservingOpaquePeerIds(request.requesterSessionKey) || undefined;
+      const explicitAgentId = normalizeOptionalString(request.agentId);
+      const explicitMirrorAgentId = normalizeOptionalString(request.mirrorAgentId);
+      if (explicitMirrorAgentId && !providedMirrorSessionKey) {
+        return createGatewayInflightInvalidRequestFailure({
+          context,
+          dedupeKey,
+          message: "send mirrorAgentId requires sessionKey",
+        });
+      }
+      // New callers declare the control and transcript pairs independently. Requests
+      // without either additive field retain the legacy agentId/sessionKey contract.
+      const usesPairwiseOwnership =
+        providedRequesterSessionKey !== undefined || explicitMirrorAgentId !== undefined;
+      const ownership = usesPairwiseOwnership
+        ? validateAgentSessionOwnerPairs([
+            {
+              ownerLabel: "send",
+              agentId: explicitAgentId,
+              sessionKey: providedRequesterSessionKey,
+              sessionKeyLabel: "requester session key",
+            },
+            {
+              ownerLabel: "send",
+              agentId: explicitMirrorAgentId,
+              agentIdLabel: "mirrorAgentId",
+              sessionKey: providedMirrorSessionKey,
+              sessionKeyLabel: "mirror session key",
+            },
+          ])
+        : validateAgentSessionOwnerPair({
+            ownerLabel: "send",
+            agentId: explicitAgentId,
+            sessionKey: providedMirrorSessionKey,
+          });
+      if (!ownership.ok) {
+        return createGatewayInflightInvalidRequestFailure({
+          context,
+          dedupeKey,
+          message: ownership.error.message,
+        });
+      }
       const resolvedChannel = await resolveInternalDeliveryChannel(request.channel, context);
       if (resolvedChannel.kind !== "ready") {
         return resolvedChannel.result;
@@ -741,14 +819,21 @@ export const sendHandlers: GatewayRequestHandlers = {
         // Preserve opaque, case-sensitive peer IDs (e.g. Matrix room ids) on an
         // explicit session key instead of raw-lowercasing it (openclaw#75670).
         // Non-enrolled channels still canonicalize to lowercase via the registry.
-        const providedSessionKey =
-          normalizeSessionKeyPreservingOpaquePeerIds(request.sessionKey) || undefined;
-        const explicitAgentId = normalizeOptionalString(request.agentId);
-        const sessionAgentId = providedSessionKey
-          ? resolveSessionAgentId({ sessionKey: providedSessionKey, config: cfg })
+        const requesterSessionAgentId = providedRequesterSessionKey
+          ? parseAgentSessionKey(providedRequesterSessionKey)?.agentId
+          : undefined;
+        const mirrorSessionAgentId = providedMirrorSessionKey
+          ? parseAgentSessionKey(providedMirrorSessionKey)?.agentId
           : undefined;
         const defaultAgentId = resolveSessionAgentId({ config: cfg });
-        const effectiveAgentId = explicitAgentId ?? sessionAgentId ?? defaultAgentId;
+        const mediaAgentId =
+          explicitAgentId ?? requesterSessionAgentId ?? mirrorSessionAgentId ?? defaultAgentId;
+        const routingAgentId =
+          explicitMirrorAgentId ??
+          mirrorSessionAgentId ??
+          explicitAgentId ??
+          requesterSessionAgentId ??
+          defaultAgentId;
         const sendArgs: Record<string, unknown> = {
           mediaUrl,
           mediaUrls,
@@ -763,7 +848,7 @@ export const sendHandlers: GatewayRequestHandlers = {
           args: sendArgs,
           action: "send",
           mediaPolicy: resolveAttachmentMediaPolicy({
-            mediaLocalRoots: getAgentScopedMediaLocalRoots(cfg, effectiveAgentId),
+            mediaLocalRoots: getAgentScopedMediaLocalRoots(cfg, mediaAgentId),
           }),
         });
         const hydratedMediaUrl = normalizeOptionalString(sendArgs.mediaUrl);
@@ -788,39 +873,40 @@ export const sendHandlers: GatewayRequestHandlers = {
         const derivedRoute = await resolveOutboundSessionRoute({
           cfg,
           channel,
-          agentId: effectiveAgentId,
+          agentId: routingAgentId,
           accountId,
           target: deliveryTarget,
-          currentSessionKey: providedSessionKey,
+          currentSessionKey: providedMirrorSessionKey,
           resolvedTarget: idLikeTarget,
           replyToId,
           threadId,
         });
         const providedSessionBaseKey =
-          parseThreadSessionSuffix(providedSessionKey).baseSessionKey ?? providedSessionKey;
+          parseThreadSessionSuffix(providedMirrorSessionKey).baseSessionKey ??
+          providedMirrorSessionKey;
         const shouldUseDerivedThreadSessionKey =
           channel === "slack" &&
-          Boolean(providedSessionKey) &&
+          Boolean(providedMirrorSessionKey) &&
           Boolean(normalizeOptionalString(derivedRoute?.threadId)) &&
           normalizeOptionalLowercaseString(derivedRoute?.baseSessionKey) ===
             normalizeOptionalLowercaseString(providedSessionBaseKey) &&
-          normalizeOptionalLowercaseString(derivedRoute?.sessionKey) !== providedSessionKey;
+          normalizeOptionalLowercaseString(derivedRoute?.sessionKey) !== providedMirrorSessionKey;
         // Slack replies can refine an existing base session into a thread session after target lookup.
         const outboundRoute = derivedRoute
-          ? providedSessionKey
+          ? providedMirrorSessionKey
             ? shouldUseDerivedThreadSessionKey
               ? {
                   ...derivedRoute,
-                  baseSessionKey: derivedRoute.baseSessionKey ?? providedSessionKey,
+                  baseSessionKey: derivedRoute.baseSessionKey ?? providedMirrorSessionKey,
                 }
               : {
                   ...derivedRoute,
-                  sessionKey: providedSessionKey,
-                  baseSessionKey: providedSessionKey,
+                  sessionKey: providedMirrorSessionKey,
+                  baseSessionKey: providedMirrorSessionKey,
                 }
             : derivedRoute
           : null;
-        const outboundSessionKey = outboundRoute?.sessionKey ?? providedSessionKey;
+        const outboundSessionKey = outboundRoute?.sessionKey ?? providedMirrorSessionKey;
         if (outboundSessionKey && isAgentHarnessSessionKey(outboundSessionKey)) {
           const { canonicalKey, entry } = loadSessionEntry(outboundSessionKey);
           const missingHarnessSessionError = resolveMissingAgentHarnessSessionError(
@@ -843,10 +929,24 @@ export const sendHandlers: GatewayRequestHandlers = {
             route: outboundRoute,
           });
         }
+        const resolvedMirrorAgentId = outboundSessionKey
+          ? parseAgentSessionKey(outboundSessionKey)?.agentId
+          : undefined;
+        const effectiveMirrorAgentId =
+          explicitMirrorAgentId ?? resolvedMirrorAgentId ?? routingAgentId;
+        const controlSessionKey = usesPairwiseOwnership
+          ? providedRequesterSessionKey
+          : outboundSessionKey;
+        const controlAgentId = usesPairwiseOwnership
+          ? (explicitAgentId ?? requesterSessionAgentId ?? mediaAgentId)
+          : outboundSessionKey
+            ? effectiveMirrorAgentId
+            : mediaAgentId;
         const outboundSession = buildOutboundSessionContext({
           cfg,
-          agentId: effectiveAgentId,
-          sessionKey: outboundSessionKey,
+          agentId: controlAgentId,
+          sessionKey: controlSessionKey,
+          policySessionKey: usesPairwiseOwnership ? outboundSessionKey : undefined,
           conversationType: outboundRoute?.chatType,
         });
         const send = await sendDurableMessageBatch({
@@ -867,7 +967,7 @@ export const sendHandlers: GatewayRequestHandlers = {
           mirror: outboundSessionKey
             ? {
                 sessionKey: outboundSessionKey,
-                agentId: effectiveAgentId,
+                agentId: effectiveMirrorAgentId,
                 text: mirrorText || message,
                 mediaUrls: mirrorMediaUrls.length > 0 ? mirrorMediaUrls : undefined,
                 idempotencyKey: idem,
