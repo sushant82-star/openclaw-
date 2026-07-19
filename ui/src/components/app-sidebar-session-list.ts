@@ -158,6 +158,13 @@ export abstract class AppSidebarSessionListElement extends AppSidebarMenusElemen
                 >${icons.barChart}</span
               >`
             : nothing}
+          <openclaw-viewer-facepile
+            .presencePayload=${this.presencePayload}
+            .selfInstanceId=${this.presenceInstanceId}
+            .sessionKey=${session.key}
+            .maxVisible=${3}
+            variant="session"
+          ></openclaw-viewer-facepile>
           ${session.pinned ? nothing : sessionState}
           ${session.isChild ? nothing : renderSessionRowBadges(session)} ${pinnedState}
         </a>
