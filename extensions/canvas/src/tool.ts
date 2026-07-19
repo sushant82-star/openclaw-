@@ -160,6 +160,11 @@ export function createCanvasTool(options?: CanvasToolOptions): AnyAgentTool {
           const raw = (await invoke("canvas.eval", { javaScript })) as {
             payload?: { result?: unknown; error?: string };
           };
+          // Surface eval errors when the runtime reports them.
+          const error = typeof raw?.payload?.error === "string" ? raw.payload.error : undefined;
+          if (error) {
+            return jsonResult({ ok: false, error });
+          }
           const result = raw?.payload?.result;
           if (typeof result === "string") {
             return {
@@ -167,13 +172,12 @@ export function createCanvasTool(options?: CanvasToolOptions): AnyAgentTool {
               details: { result },
             };
           }
-          // Non-string results or errors should not be silently swallowed.
-          const error = typeof raw?.payload?.error === "string" ? raw.payload.error : undefined;
-          return jsonResult({
-            ok: false,
-            ...(error ? { error } : {}),
-            ...(result !== undefined && result !== null ? { result } : {}),
-          });
+          // Non-string results (number, object, etc.) are still successful;
+          // surface them so the agent can inspect them.
+          if (result !== undefined && result !== null) {
+            return jsonResult({ ok: true, result });
+          }
+          return jsonResult({ ok: true });
         }
         case "snapshot": {
           const formatRaw =
