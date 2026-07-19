@@ -13,6 +13,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import type { PollInput } from "../../polls.js";
 import { normalizePollInput } from "../../polls.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { formatErrorMessage } from "../errors.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
@@ -37,6 +38,7 @@ import {
   type NormalizedOutboundPayload,
 } from "./payloads.js";
 import { buildOutboundSessionContext } from "./session-context.js";
+import { assertAgentSessionOwnerPairs } from "./session-owner.js";
 import { resolveOutboundTarget } from "./targets.js";
 
 const SEND_BUFFER_MEDIA_URL = "buffer://message-send/attachment";
@@ -342,6 +344,20 @@ async function resolveGatewayIdempotencyKey(idempotencyKey?: string): Promise<st
 }
 
 export async function sendMessage(params: MessageSendParams): Promise<MessageSendResult> {
+  assertAgentSessionOwnerPairs([
+    {
+      ownerLabel: "sendMessage",
+      agentId: params.agentId,
+      sessionKey: params.requesterSessionKey,
+      sessionKeyLabel: "requester session key",
+    },
+    {
+      ownerLabel: "sendMessage",
+      agentId: params.mirror?.agentId,
+      sessionKey: params.mirror?.sessionKey,
+      sessionKeyLabel: "mirror session key",
+    },
+  ]);
   const cfg = await resolveMessageConfig(params.cfg);
   const channel = await resolveRequiredChannel({ cfg, channel: params.channel });
   const plugin = resolveRequiredPlugin(channel, cfg);
@@ -399,7 +415,8 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
     const outboundSession = buildOutboundSessionContext({
       cfg,
       agentId: params.agentId,
-      sessionKey: params.requesterSessionKey ?? params.mirror?.sessionKey,
+      sessionKey: params.requesterSessionKey,
+      policySessionKey: params.mirror?.sessionKey,
       conversationType: params.conversationType,
       requesterAccountId: params.requesterAccountId ?? params.accountId,
       requesterSenderId: params.requesterSenderId,
@@ -494,6 +511,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       gifPlayback: params.gifPlayback,
       accountId: params.accountId,
       agentId: params.agentId,
+      requesterSessionKey: params.requesterSessionKey,
       channel,
       replyToId: params.replyToId,
       threadId: params.threadId != null ? String(params.threadId) : undefined,
@@ -501,6 +519,11 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       silent: params.silent,
       parseMode: params.parseMode,
       sessionKey: params.mirror?.sessionKey,
+      mirrorAgentId:
+        params.mirror?.agentId ??
+        (params.mirror?.sessionKey
+          ? parseAgentSessionKey(params.mirror.sessionKey)?.agentId
+          : undefined),
       idempotencyKey: await resolveGatewayIdempotencyKey(params.idempotencyKey),
     },
   });

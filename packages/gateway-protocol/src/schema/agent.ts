@@ -130,6 +130,8 @@ export const SendParamsSchema = closedObject({
   accountId: Type.Optional(Type.String()),
   /** Optional agent id for per-agent media root resolution on gateway sends. */
   agentId: Type.Optional(Type.String()),
+  /** Canonical control session paired with agentId on pairwise ownership requests. */
+  requesterSessionKey: Type.Optional(NonEmptyString),
   /** Reply target message id for native quoted/threaded sends where supported. */
   replyToId: Type.Optional(Type.String()),
   /** Thread id (channel-specific meaning, e.g. Telegram forum topic id). */
@@ -142,6 +144,8 @@ export const SendParamsSchema = closedObject({
   parseMode: Type.Optional(Type.Literal("HTML")),
   /** Optional session key for mirroring delivered output back into the transcript. */
   sessionKey: Type.Optional(Type.String()),
+  /** Explicit transcript owner paired with sessionKey on pairwise ownership requests. */
+  mirrorAgentId: Type.Optional(NonEmptyString),
   idempotencyKey: NonEmptyString,
 });
 
