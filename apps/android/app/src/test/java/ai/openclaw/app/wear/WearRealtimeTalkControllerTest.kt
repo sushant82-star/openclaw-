@@ -351,6 +351,204 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
+  fun `does not force final transcripts and relays a provider-selected tool call`() =
+    runTest {
+      val gatewayCalls = mutableListOf<Pair<String, String?>>()
+      val controller =
+        WearRealtimeTalkController(
+          scope = this,
+          isConnected = { true },
+          requestGateway = { method, params, _ ->
+            gatewayCalls += method to params
+            when (method) {
+              "talk.session.create" -> """{"relaySessionId":"relay-1"}"""
+              "talk.client.toolCall" -> """{"runId":"run-1"}"""
+              else -> """{"ok":true}"""
+            }
+          },
+          sendGatewayFrame = { _, _, _, _ -> },
+          sendWatchFrame = { _, _, _ -> },
+        )
+      assertTrue(
+        controller.start(
+          nodeId = "watch-a",
+          sessionKey = "session-a",
+          attemptId = "attempt-a",
+          language = "de",
+        ),
+      )
+
+      controller.handleGatewayEvent(
+        "talk.event",
+        """{"relaySessionId":"relay-1","type":"transcript","role":"user","text":"Hello","final":true}""",
+      )
+      runCurrent()
+      assertTrue(gatewayCalls.none { it.first == "talk.client.toolCall" })
+
+      controller.handleGatewayEvent(
+        "talk.event",
+        """
+        {
+          "relaySessionId":"relay-1",
+          "type":"toolCall",
+          "callId":"call-1",
+          "name":"openclaw_agent_consult",
+          "args":{"question":"Check the repository"}
+        }
+        """.trimIndent(),
+      )
+      runCurrent()
+
+      val toolCall = gatewayCalls.single { it.first == "talk.client.toolCall" }.second.orEmpty()
+      assertTrue(toolCall.contains("\"sessionKey\":\"session-a\""))
+      assertTrue(toolCall.contains("\"relaySessionId\":\"relay-1\""))
+      assertTrue(toolCall.contains("\"callId\":\"call-1\""))
+      assertEquals(WearRealtimeTalkStatus.THINKING, controller.snapshot.value.status)
+
+      controller.handleGatewayEvent(
+        "chat",
+        """
+        {
+          "sessionKey":"other-session",
+          "runId":"run-1",
+          "state":"final",
+          "message":{"role":"assistant","content":[{"type":"text","text":"Wrong session"}]}
+        }
+        """.trimIndent(),
+      )
+      runCurrent()
+      assertTrue(gatewayCalls.none { it.first == "talk.session.submitToolResult" })
+
+      controller.handleGatewayEvent(
+        "chat",
+        """
+        {
+          "sessionKey":"session-a",
+          "runId":"run-1",
+          "state":"final",
+          "message":{"role":"assistant","content":[{"type":"text","text":"Repository checked"}]}
+        }
+        """.trimIndent(),
+      )
+      runCurrent()
+
+      val result = gatewayCalls.single { it.first == "talk.session.submitToolResult" }.second.orEmpty()
+      assertTrue(result.contains("\"sessionId\":\"relay-1\""))
+      assertTrue(result.contains("\"callId\":\"call-1\""))
+      assertTrue(result.contains("\"text\":\"Repository checked\""))
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `keeps an early chat completion until the tool call run id arrives`() =
+    runTest {
+      val toolCallResponse = CompletableDeferred<String>()
+      val submittedResults = mutableListOf<String>()
+      val controller =
+        WearRealtimeTalkController(
+          scope = this,
+          isConnected = { true },
+          requestGateway = { method, params, _ ->
+            when (method) {
+              "talk.session.create" -> """{"relaySessionId":"relay-1"}"""
+              "talk.client.toolCall" -> toolCallResponse.await()
+              "talk.session.submitToolResult" -> {
+                submittedResults += params.orEmpty()
+                """{"ok":true}"""
+              }
+              else -> """{"ok":true}"""
+            }
+          },
+          sendGatewayFrame = { _, _, _, _ -> },
+          sendWatchFrame = { _, _, _ -> },
+        )
+      assertTrue(
+        controller.start(
+          nodeId = "watch-a",
+          sessionKey = "session-a",
+          attemptId = "attempt-a",
+          language = null,
+        ),
+      )
+
+      controller.handleGatewayEvent(
+        "talk.event",
+        """{"relaySessionId":"relay-1","type":"toolCall","callId":"call-1","name":"openclaw_agent_consult"}""",
+      )
+      runCurrent()
+      controller.handleGatewayEvent(
+        "chat",
+        """
+        {
+          "sessionKey":"session-a",
+          "runId":"run-early",
+          "state":"final",
+          "message":{"role":"assistant","content":"Early result"}
+        }
+        """.trimIndent(),
+      )
+      toolCallResponse.complete("""{"runId":"run-early"}""")
+      runCurrent()
+
+      assertEquals(1, submittedResults.size)
+      assertTrue(submittedResults.single().contains("\"text\":\"Early result\""))
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `relays realtime agent control without starting another consult`() =
+    runTest {
+      val gatewayCalls = mutableListOf<Pair<String, String?>>()
+      val controller =
+        WearRealtimeTalkController(
+          scope = this,
+          isConnected = { true },
+          requestGateway = { method, params, _ ->
+            gatewayCalls += method to params
+            when (method) {
+              "talk.session.create" -> """{"relaySessionId":"relay-1"}"""
+              "talk.session.steer" -> """{"status":"steered","message":"Stopping"}"""
+              else -> """{"ok":true}"""
+            }
+          },
+          sendGatewayFrame = { _, _, _, _ -> },
+          sendWatchFrame = { _, _, _ -> },
+        )
+      assertTrue(
+        controller.start(
+          nodeId = "watch-a",
+          sessionKey = "session-a",
+          attemptId = "attempt-a",
+          language = null,
+        ),
+      )
+
+      controller.handleGatewayEvent(
+        "talk.event",
+        """
+        {
+          "relaySessionId":"relay-1",
+          "type":"toolCall",
+          "callId":"control-1",
+          "name":"openclaw_agent_control",
+          "args":{"text":"stop","mode":"cancel"}
+        }
+        """.trimIndent(),
+      )
+      runCurrent()
+
+      assertTrue(gatewayCalls.none { it.first == "talk.client.toolCall" })
+      val steer = gatewayCalls.single { it.first == "talk.session.steer" }.second.orEmpty()
+      assertTrue(steer.contains("\"sessionId\":\"relay-1\""))
+      assertTrue(steer.contains("\"sessionKey\":\"session-a\""))
+      assertTrue(steer.contains("\"mode\":\"cancel\""))
+      val result = gatewayCalls.single { it.first == "talk.session.submitToolResult" }.second.orEmpty()
+      assertTrue(result.contains("\"callId\":\"control-1\""))
+      assertTrue(result.contains("\"status\":\"steered\""))
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
   fun `chunks provider audio and sends clear in order`() =
     runTest {
       val output = mutableListOf<Pair<WearRealtimeAudioFrameType, ByteArray>>()
@@ -414,6 +612,87 @@ class WearRealtimeTalkControllerTest {
           .toByteArray()
       assertArrayEquals(audio, deliveredAudio)
       assertEquals(WearRealtimeAudioFrameType.CLEAR_OUTPUT, output.last().first)
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `relays provider output larger than the legacy queue capacity`() =
+    runTest {
+      val output = mutableListOf<ByteArray>()
+      val controller =
+        WearRealtimeTalkController(
+          scope = this,
+          isConnected = { true },
+          requestGateway = { method, _, _ ->
+            if (method == "talk.session.create") {
+              """{"relaySessionId":"relay-1"}"""
+            } else {
+              """{"ok":true}"""
+            }
+          },
+          sendGatewayFrame = { _, _, _, _ -> },
+          sendWatchFrame = { _, type, payload ->
+            if (type == WearRealtimeAudioFrameType.OUTPUT_PCM) output += payload
+          },
+        )
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+      val audio =
+        ByteArray(WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES * 65 + 8) { index ->
+          (index % 127).toByte()
+        }
+
+      controller.handleGatewayEvent(
+        "talk.event",
+        """
+        {
+          "relaySessionId":"relay-1",
+          "type":"audio",
+          "audioBase64":"${Base64.encodeToString(audio, Base64.NO_WRAP)}"
+        }
+        """.trimIndent(),
+      )
+      runCurrent()
+
+      val deliveredAudio = output.flatMap { it.asIterable() }.toByteArray()
+      assertArrayEquals(audio, deliveredAudio)
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
+  fun `relays every frame from a bursty Watch microphone`() =
+    runTest {
+      val releaseFirstFrame = CompletableDeferred<Unit>()
+      var appendCalls = 0
+      val controller =
+        WearRealtimeTalkController(
+          scope = this,
+          isConnected = { true },
+          requestGateway = { method, _, _ ->
+            if (method == "talk.session.create") {
+              """{"relaySessionId":"relay-1"}"""
+            } else {
+              """{"ok":true}"""
+            }
+          },
+          sendGatewayFrame = { method, _, _, _ ->
+            if (method == "talk.session.appendAudio") {
+              appendCalls += 1
+              if (appendCalls == 1) releaseFirstFrame.await()
+            }
+          },
+          sendWatchFrame = { _, _, _ -> },
+        )
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+
+      repeat(12) { index ->
+        controller.appendAudio("watch-a", byteArrayOf(index.toByte(), 0))
+      }
+      runCurrent()
+      releaseFirstFrame.complete(Unit)
+      runCurrent()
+
+      assertEquals(12, appendCalls)
       assertTrue(controller.stop("watch-a"))
     }
 
