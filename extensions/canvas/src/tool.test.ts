@@ -195,6 +195,18 @@ describe("Canvas tool", () => {
     expect(result.details).toEqual({ ok: true, result: null });
   });
 
+  it("surfaces an empty-string eval error", async () => {
+    mocks.callGatewayTool.mockResolvedValue({ payload: { error: "" } });
+    const tool = createCanvasTool();
+
+    const result = await tool.execute("tool-call-1", {
+      action: "eval",
+      javaScript: "throw ''",
+    });
+
+    expect(result.details).toMatchObject({ ok: false });
+  });
+
   it("dispatches valid A2UI v0.8 JSONL unchanged", async () => {
     const tool = createCanvasTool({ agentSessionKey: "agent:main:canvas" });
 

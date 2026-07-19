@@ -161,9 +161,10 @@ export function createCanvasTool(options?: CanvasToolOptions): AnyAgentTool {
             payload?: { result?: unknown; error?: string };
           };
           // Surface eval errors when the runtime reports them.
-          const error = typeof raw?.payload?.error === "string" ? raw.payload.error : undefined;
-          if (error) {
-            return jsonResult({ ok: false, error });
+          // Use property presence so even an empty string error is observable.
+          if (raw?.payload != null && "error" in raw.payload) {
+            const error = typeof raw.payload.error === "string" ? raw.payload.error : undefined;
+            return jsonResult({ ok: false, ...(error !== undefined ? { error } : {}) });
           }
           const hasResult = raw?.payload != null && "result" in raw.payload;
           const result = raw?.payload?.result;
