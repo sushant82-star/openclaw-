@@ -239,6 +239,64 @@ function tokenSessionKeyForGateway(gatewayUrl: string): string {
   return `${TOKEN_SESSION_KEY_PREFIX}${normalizeGatewayTokenScope(gatewayUrl)}`;
 }
 
+function isHistoricalRoutedSessionKey(value: string | undefined): boolean {
+  const trimmed = normalizeOptionalString(value);
+  if (!trimmed) {
+    return false;
+  }
+  const isPeerSessionMarker = (part: string | undefined): boolean =>
+    part === "direct" || part === "dm" || part === "group" || part === "channel";
+  const parts = trimmed.split(":");
+  if (parts[0] !== "agent" || !parts[1]) {
+    return false;
+  }
+  const first = parts[2];
+  const second = parts[3];
+  const third = parts[4];
+  const fourth = parts[5];
+  if (
+    first === "subagent" ||
+    first === "cron" ||
+    first === "custom" ||
+    first === "explicit" ||
+    first === "dashboard"
+  ) {
+    return false;
+  }
+  if (parts.length === 4) {
+    return (first === "direct" || first === "dm") && Boolean(second);
+  }
+  if (parts.length >= 5) {
+    if (isPeerSessionMarker(first) && Boolean(second)) {
+      return true;
+    }
+    if (Boolean(first) && isPeerSessionMarker(second) && Boolean(third)) {
+      return true;
+    }
+    if (Boolean(first) && Boolean(second) && isPeerSessionMarker(third) && Boolean(fourth)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeRestoredSessionSelection(
+  selection: ScopedSessionSelection,
+  fallback: Pick<ScopedSessionSelection, "sessionKey">,
+): ScopedSessionSelection {
+  const fallbackSessionKey = fallback.sessionKey || "main";
+  const sessionKey = isHistoricalRoutedSessionKey(selection.sessionKey)
+    ? fallbackSessionKey
+    : selection.sessionKey;
+  const lastActiveSessionKey = isHistoricalRoutedSessionKey(selection.lastActiveSessionKey)
+    ? fallbackSessionKey
+    : selection.lastActiveSessionKey;
+  return {
+    sessionKey,
+    lastActiveSessionKey: lastActiveSessionKey || sessionKey || fallbackSessionKey,
+  };
+}
+
 function resolveScopedSessionSelection(
   gatewayUrl: string,
   parsed: PersistedUiSettings,
@@ -261,10 +319,13 @@ function resolveScopedSessionSelection(
     legacySessionKey ??
     fallback.lastActiveSessionKey;
 
-  return {
-    sessionKey: legacySessionKey,
-    lastActiveSessionKey: legacyLastActiveSessionKey,
-  };
+  return sanitizeRestoredSessionSelection(
+    {
+      sessionKey: legacySessionKey,
+      lastActiveSessionKey: legacyLastActiveSessionKey,
+    },
+    fallback,
+  );
 }
 
 export function loadGatewaySessionSelection(gatewayUrl: string): ScopedSessionSelection {
