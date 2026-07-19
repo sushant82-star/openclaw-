@@ -183,6 +183,18 @@ describe("Canvas tool", () => {
     });
   });
 
+  it("surfaces an explicit null eval result", async () => {
+    mocks.callGatewayTool.mockResolvedValue({ payload: { result: null } });
+    const tool = createCanvasTool();
+
+    const result = await tool.execute("tool-call-1", {
+      action: "eval",
+      javaScript: "null",
+    });
+
+    expect(result.details).toEqual({ ok: true, result: null });
+  });
+
   it("dispatches valid A2UI v0.8 JSONL unchanged", async () => {
     const tool = createCanvasTool({ agentSessionKey: "agent:main:canvas" });
 

@@ -165,6 +165,7 @@ export function createCanvasTool(options?: CanvasToolOptions): AnyAgentTool {
           if (error) {
             return jsonResult({ ok: false, error });
           }
+          const hasResult = raw?.payload != null && "result" in raw.payload;
           const result = raw?.payload?.result;
           if (typeof result === "string") {
             return {
@@ -172,9 +173,9 @@ export function createCanvasTool(options?: CanvasToolOptions): AnyAgentTool {
               details: { result },
             };
           }
-          // Non-string results (number, object, etc.) are still successful;
-          // surface them so the agent can inspect them.
-          if (result !== undefined && result !== null) {
+          // Non-string results (number, object, explicit null, etc.) are
+          // still successful; surface them so the agent can inspect them.
+          if (hasResult) {
             return jsonResult({ ok: true, result });
           }
           return jsonResult({ ok: true });
