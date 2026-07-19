@@ -67,6 +67,7 @@ import {
 import type {
   CronAddOptions,
   CronEvent,
+  CronRunOrigin,
   CronServiceState,
   CronUpdatePrecondition,
   CronWakeMode,
@@ -750,6 +751,7 @@ type PreparedManualRun =
       reservationIdentity: object;
       wasEnabled: boolean;
       payload?: CronPayload;
+      origin: CronRunOrigin;
     }
   | { ok: false };
 
@@ -765,6 +767,7 @@ type ManualRunOptions = {
   payload?: CronPayload;
   terminalTracker?: ManualRunTerminalTracker;
   owningCronLaneTaskMarker?: CommandLaneTaskMarker;
+  origin?: CronRunOrigin;
 };
 
 type ManualRunTerminalTracker = { emitted: boolean };
@@ -807,10 +810,10 @@ let nextManualRunId = 1;
 async function skipInvalidPersistedManualRun(params: {
   state: CronServiceState;
   job: CronJob;
-  mode?: "due" | "force";
   runId?: string;
   terminalTracker?: ManualRunTerminalTracker;
   error: unknown;
+  origin: CronRunOrigin;
 }) {
   const rollbackSnapshot = snapshotStoreForRollback(params.state);
   const endedAt = params.state.deps.nowMs();
@@ -829,7 +832,7 @@ async function skipInvalidPersistedManualRun(params: {
       startedAt: endedAt,
       endedAt,
     },
-    { preserveSchedule: params.mode === "force" },
+    { origin: params.origin },
   );
 
   emitCronRunFinished(
@@ -863,6 +866,7 @@ async function inspectManualRunPreflight(
   mode?: "due" | "force",
   runId?: string,
   terminalTracker?: ManualRunTerminalTracker,
+  origin: CronRunOrigin = "operator",
 ): Promise<ManualRunPreflightResult> {
   return await locked(state, async () => {
     warnIfDisabled(state, "run");
@@ -881,7 +885,7 @@ async function inspectManualRunPreflight(
     try {
       assertSupportedJobSpec(job);
     } catch (error) {
-      await skipInvalidPersistedManualRun({ state, job, mode, runId, terminalTracker, error });
+      await skipInvalidPersistedManualRun({ state, job, runId, terminalTracker, error, origin });
       return { ok: true, ran: false, reason: "invalid-spec" as const };
     }
     if (hasActiveCronRun(job)) {
@@ -925,6 +929,7 @@ async function prepareManualRun(
     mode,
     opts?.runId,
     opts?.terminalTracker,
+    opts?.origin ?? "operator",
   );
   if (!preflight.ok) {
     return preflight;
@@ -956,7 +961,6 @@ async function prepareManualRun(
       await skipInvalidPersistedManualRun({
         state,
         job,
-        mode,
         runId: opts?.runId,
         terminalTracker: opts?.terminalTracker,
         error,
@@ -1023,6 +1027,7 @@ async function prepareManualRun(
       reservationAt,
       reservationIdentity,
       wasEnabled: isJobEnabled(job),
+      origin: opts?.origin ?? "operator",
       ...(opts?.payload ? { payload: structuredClone(opts.payload) } : {}),
     } as const;
   });
@@ -1069,7 +1074,6 @@ async function activatePreparedManualRun(
       await skipInvalidPersistedManualRun({
         state,
         job,
-        mode,
         runId: prepared.runId,
         terminalTracker: prepared.terminalTracker,
         error,
@@ -1209,7 +1213,6 @@ async function releasePreparedManualReservationAfterReloadWithRetry(
 async function finishPreparedManualRun(
   state: CronServiceState,
   prepared: ActivatedManualRun,
-  mode?: "due" | "force",
 ): Promise<void> {
   const executionJob = prepared.executionJob;
   const startedAt = prepared.startedAt;
@@ -1301,13 +1304,24 @@ async function finishPreparedManualRun(
       let shouldDelete = false;
       if (coreResult.status === "ok" && coreResult.triggerEval?.fired === false) {
         // Manual due checks share scheduled quiet-tick semantics: persist the
-        // evaluation but create no finished event or run-history entry.
-        applyTriggerNoFireResult(state, job, {
-          startedAt,
-          endedAt,
-          triggerEval: coreResult.triggerEval,
-        });
+        // evaluation but create no finished event or run-history entry. Origin
+        // keeps an operator due-check from perturbing scheduler-owned state.
+        applyTriggerNoFireResult(
+          state,
+          job,
+          {
+            startedAt,
+            endedAt,
+            triggerEval: coreResult.triggerEval,
+          },
+          prepared.origin,
+        );
       } else {
+        // A fired trigger or a stripped-trigger force run executed the payload,
+        // so run attribution follows the invocation origin: operator runs record
+        // the outcome without consuming deleteAfterRun or perturbing scheduler
+        // state, while a watcher-terminal force still consumes it (#83538,
+        // #83933).
         shouldDelete = applyJobResult(
           state,
           job,
@@ -1316,7 +1330,7 @@ async function finishPreparedManualRun(
             startedAt,
             endedAt,
           },
-          { preserveSchedule: mode === "force" },
+          { origin: prepared.origin },
         );
         applyTriggerRunResult(job, {
           status: coreResult.status,
@@ -1449,7 +1463,7 @@ export async function run(
     if (!activeRun.ran) {
       return activeRun;
     }
-    await finishPreparedManualRun(state, activeRun, mode);
+    await finishPreparedManualRun(state, activeRun);
     return { ok: true, ran: true } as const;
   });
   if (admission.kind === "stopped") {
